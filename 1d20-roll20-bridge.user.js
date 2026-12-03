@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      20.0
-// @description  v20.0: GitHub distribution; adaptive HP colors and automatic health status
+// @version      20.1
+// @description  v20.1: restore combat checks, saves, initiative and raw rolls
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -2792,8 +2792,32 @@
         if(actions){
             const center=d.querySelector('.tm-combat-center');if(!center)return;
             const details=(key,label)=>{const det=document.createElement('details');det.open=combatCenterOpen.get(resourceKey(c)+key)??false;const summary=document.createElement('summary');summary.textContent=label;det.append(summary);det.addEventListener('toggle',()=>{if(det.isConnected)combatCenterOpen.set(resourceKey(c)+key,det.open);});center.append(det);return det;};
-            const checks=details('sheet-checks','🎯 Проверки, навыки и спасброски');const grid=document.createElement('div');grid.className='tm-sheet-check-grid';checks.append(grid);
-            for(const source of combatRolls){const b=source.cloneNode(true);b.removeAttribute('id');b.onclick=()=>invokeRollAction(source);grid.append(b);}
+            const checks=details('sheet-checks','🎯 Броски: инициатива, характеристики, навыки и спасброски');
+            checks.open=combatCenterOpen.get(resourceKey(c)+'sheet-checks')??true;
+            const make=(tag,t)=>{const n=document.createElement(tag);if(t!==undefined)n.textContent=t;return n;};
+            const group=(title)=>{const section=make('div');section.append(make('h4',title));const grid=make('div');grid.className='tm-sheet-check-grid';section.append(grid);checks.append(section);return grid;};
+            const button=(grid,label,fn,tip)=>{const b=make('button',label);b.type='button';b.className='tm-rb';b.onclick=fn;if(tip)b.title=tip;grid.append(b);return b;};
+            const stats=calcStats(c),cfg=readChecks(c);
+            const common=group('Инициатива и свободные броски');
+            const init=combatRolls.find(b=>b.dataset.t==='Инициатива');
+            if(init)button(common,'Инициатива '+init.dataset.f,()=>invokeRollAction(init),init.title);
+            button(common,'Чистый d20',()=>pushRoll('&{template:default} {{name='+safeRollText(c.charName||'Герой')+': Чистый d20}} {{Результат=[[1d20]]}}','Чистый d20'),'Без характеристик, бонусов и эффектов');
+            button(common,'Своя формула',()=>{const raw=prompt('Формула броска','1d20+3');if(raw===null)return;const f=safeRollFormula(raw.trim());if(!f||!validFormula(raw.trim()))return alert('Некорректная формула.');pushRoll('&{template:default} {{name='+safeRollText(c.charName||'Герой')+': Бросок}} {{Результат=[['+f+']]}}',f);});
+            const abilities=group('Проверки характеристик');
+            const saving=group('Спасброски');
+            const skills=group('Все навыки · 18');
+            for(const [k,label] of Object.entries(STATS)){
+                const p=checkProfile(stats,cfg,k,k);
+                button(abilities,label+' '+fmt(p.bonus),()=>rollCheck(c,k,'Проверка: '+label,k),'С учётом настроек проверки и эффектов');
+                button(abilities,label+' '+fmt(stats.mods[k])+' (чист.)',()=>pushRoll('&{template:default} {{name='+safeRollText(c.charName||'Герой')+': '+safeRollText(label)+' (чист.)}} {{Результат=[[1d20'+fmt(calcStats(c).mods[k])+']]}}',label+' (чист.)'),'Только модификатор характеристики, без владения и дополнительных бонусов');
+                const source=combatRolls.find(b=>b.dataset.t==='Спасбросок: '+label);
+                if(source){const b=button(saving,label+' '+(source.querySelector('b')?.textContent||source.dataset.f),()=>invokeRollAction(source),source.dataset.tmTooltip||source.title);if(stats.saves.has(k))b.textContent='• '+b.textContent;}
+            }
+            for(const [k,label,stat] of SKILLS){const p=checkProfile(stats,cfg,k,stat);button(skills,(p.rank==='double'?'★ ':p.rank==='full'?'• ':'')+label+' '+fmt(p.bonus),()=>rollCheck(c,k,label,stat),SKILL_HINTS[k]);}
+            const special=group('Дополнительные броски');
+            for(const source of combatRolls.filter(b=>b.dataset.ct))button(special,source.textContent.trim(),()=>invokeRollAction(source),source.title);
+            const options=make('details');options.append(make('summary','Настройки проверок и инструментов'));const configHost=make('div');options.append(configHost);checks.append(options);mountChecks(configHost,c);
+            center.insertBefore(checks,center.querySelector('.tm-combat-turn'));
             const health=details('health-detail','❤️ Особые изменения HP и отдых');
             const healthSource=d.querySelector('#tm-health'),rest=d.querySelector('#tm-rest');
             if(healthSource){for(const b of healthSource.querySelectorAll('button'))if(/^(Получить урон|Лечение|Настроить HP)$/.test(b.textContent.trim()))hide(b);hide(healthSource.querySelector('.tm-health-summary'));health.append(healthSource);}
