@@ -1,3 +1,9 @@
+## v21.3
+
+- Add dynamic character variables to custom roll formulas: ability scores and modifiers, proficiency, levels, spell statistics, HP and equipment bonuses.
+- Resolve variables at roll time and include the resolved formula in chat.
+- Add variable reference with current values to formula prompts and clickable insertion in item ability editors.
+
 ## v21.2
 
 - Resolve class and subclass feature descriptions from structured feature blocks using title and level.
