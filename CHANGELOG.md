@@ -1,3 +1,10 @@
+## v21.8
+
+- Add optional numeric and boolean activation conditions to custom weapon damage components.
+- Support logical AND, OR and NOT in the restricted formula parser.
+- Expose character conditions, active effects, health percentage and turn action availability as formula variables.
+- Show skipped conditional components in the weapon damage preview.
+
 ## v21.7
 
 - Add up to six independently configured custom weapon damage components, with dynamic formulas and damage types.
