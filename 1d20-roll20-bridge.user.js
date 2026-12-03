@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      21.6
-// @description  v21.6: custom armor, shields and item formula context
+// @version      21.7
+// @description  v21.7: typed weapon damage components and critical rules
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -1727,6 +1727,23 @@
             const l=el('label'),n=el('input');n.type='checkbox';n.checked=weaponProperties(data).has(k);l.append(n,document.createTextNode(' '+t));props.append(l);propFields[k]=n;
         }
         const versatile=field(w,'Кости урона двумя руками',data.versatile||'1d8');
+        const components=el('div');components.style.cssText='display:grid;gap:8px';w.append(components);
+        components.append(el('strong','Дополнительные компоненты урона'));
+        const componentRows=[];
+        const addComponent=(initial={})=>{
+            if(componentRows.length>=6)return alert('Максимум 6 дополнительных компонентов');
+            const row=el('div');row.style.cssText='display:grid;gap:5px;border:1px solid #76678d;border-radius:6px;padding:8px';
+            const label=field(row,'Название',initial.name||'Дополнительный урон');
+            const expression=field(row,'Формула',initial.formula||'1d6');
+            mountFormulaHelp(expression,c,existing?inventoryItems(c).find(i=>i.key===existing.key)?.eqId:'');
+            const type=field(row,'Тип урона',initial.type||'',[['','Не указан'],...Object.entries(DAMAGE_TYPES)]);
+            const mode=field(row,'Применение',initial.mode||'every',[['every','Каждое попадание'],['selected','Одно выбранное попадание (вручную)']]);
+            const crit=field(row,'Критическое попадание',initial.crit===false?'normal':'double',[['double','Удвоить кости'],['normal','Без удвоения']]);
+            const entry={row,label,expression,type,mode,crit};componentRows.push(entry);
+            const remove=el('button','Удалить компонент');remove.type='button';remove.onclick=()=>{componentRows.splice(componentRows.indexOf(entry),1);row.remove();};row.append(remove);components.insertBefore(row,addPart);
+        };
+        const addPart=el('button','+ Компонент урона');addPart.type='button';addPart.onclick=()=>addComponent();components.append(addPart);
+        for(const part of normalizeWeaponComponents(data.damageComponents))addComponent(part);
         const armorFields=el('div');armorFields.style.cssText='display:grid;gap:8px';form.append(armorFields);const armorType=field(armorFields,'Категория доспеха',data.at==='S'?'MA':data.at||'MA',[['LA','Лёгкий'],['MA','Средний'],['HA','Тяжёлый']]);const armorAC=field(armorFields,'Базовая КД / бонус щита',data.ac??(kind.value==='shield'?2:12),null,'number');armorAC.min=1;armorAC.max=30;const sync=()=>{armorFields.style.display=['armor','shield'].includes(kind.value)?'grid':'none';armorType.parentElement.style.display=kind.value==='armor'?'grid':'none';w.hidden=kind.value!=='weapon';w.style.display=w.hidden?'none':'grid';versatile.parentElement.hidden=!propFields.versatile.checked;versatile.parentElement.style.display=propFields.versatile.checked?'grid':'none';};kind.onchange=()=>{if(kind.value==='shield')armorAC.value='2';else if(kind.value==='armor')armorAC.value='12';sync();};propFields.versatile.onchange=sync;sync();
         if(existing){kind.disabled=true;}
         const controls=el('div');controls.style.cssText='display:flex;gap:8px;justify-content:flex-end';const cancel=el('button','Отмена'),save=el('button','Сохранить');cancel.type='button';save.type='submit';cancel.onclick=()=>dialog.close();controls.append(cancel,save);form.append(controls);
@@ -1738,7 +1755,9 @@
                 const base=dice.value.trim().toLowerCase().replace(/к/g,'d'),two=versatile.value.trim().toLowerCase().replace(/к/g,'d');
                 if(!/^[1-9]\d?d[1-9]\d{0,2}$/.test(base)||propFields.versatile.checked&&!/^[1-9]\d?d[1-9]\d{0,2}$/.test(two))return alert('Укажите кости урона, например 1d8');
                 if(propFields.versatile.checked&&propFields['two-handed'].checked)return alert('Универсальное и двуручное оружие несовместимы');
-                item.data={...data,wpn:true,wc:category.value,wt:range.value,dmg:base,damageType:damageType.value,attackAbility:ability.value,mastery:mastery.value,pr:Object.keys(propFields).filter(k=>propFields[k].checked),versatile:propFields.versatile.checked?two:''};
+                const damageComponents=componentRows.map(x=>({name:x.label.value.trim().slice(0,60),formula:x.expression.value.trim(),type:x.type.value,mode:x.mode.value,crit:x.crit.value==='double'}));
+                if(damageComponents.some(x=>!x.name||!validFormula(x.formula)))return alert('Укажите название и корректную формулу каждого компонента');
+                item.data={...data,wpn:true,wc:category.value,wt:range.value,dmg:base,damageType:damageType.value,attackAbility:ability.value,mastery:mastery.value,pr:Object.keys(propFields).filter(k=>propFields[k].checked),versatile:propFields.versatile.checked?two:'',damageComponents};
             }else if(['armor','shield'].includes(kind.value)){const ac=Number(armorAC.value);if(!Number.isInteger(ac)||ac<1||ac>30)return alert('Укажите КД от 1 до 30');item.data={...data,at:kind.value==='shield'?'S':armorType.value,ac};}
             const latest=getState();if(resourceKey(latest.activeChar)!==resourceKey(c))return alert('Активный персонаж изменился');
             const upd=structuredClone(latest.activeChar);upd.equipment=asArray(upd.equipment);
@@ -2977,9 +2996,33 @@
     }
     const manualWeaponOptions=new Map();
     function weaponOptionKey(c,b){return 'tm_weapon_options_v1:'+JSON.stringify([resourceKey(c),String(b.dataset.eqid||'')]);}
-    function normalizeWeaponOptions(raw){const x=raw&&typeof raw==='object'?raw:{};return {sneak:Math.max(0,Math.min(4,Math.floor(Number(x.sneak)||0))),off:x.off===true,extra:String(x.extra||'').slice(0,40),crit:String(x.crit||'').slice(0,40),presets:['hex','mark','rage'].filter(k=>Array.isArray(x.presets)&&x.presets.includes(k)),perHit:Array.from({length:4},(_,i)=>String(x.perHit?.[i]||'').slice(0,40))};}
+    function normalizeWeaponOptions(raw){const x=raw&&typeof raw==='object'?raw:{};return {sneak:Math.max(0,Math.min(4,Math.floor(Number(x.sneak)||0))),off:x.off===true,extra:String(x.extra||'').slice(0,40),crit:String(x.crit||'').slice(0,40),presets:['hex','mark','rage'].filter(k=>Array.isArray(x.presets)&&x.presets.includes(k)),perHit:Array.from({length:4},(_,i)=>String(x.perHit?.[i]||'').slice(0,40)),components:Array.from({length:6},(_,i)=>Math.max(0,Math.min(4,Math.floor(Number(x.components?.[i])||0))))};}
     function weaponOptions(c,b){const key=weaponOptionKey(c,b);if(!manualWeaponOptions.has(key)){let raw;try{raw=JSON.parse(localStorage.getItem(key)||'null');}catch(_){}manualWeaponOptions.set(key,normalizeWeaponOptions(raw));}return manualWeaponOptions.get(key);}
     function weaponPresetChoices(c,w){const ids=activeEffectIds(c),slugs=asArray(c.spells).map(x=>String(typeof x==='string'?x:x?.slug||'')),known=k=>slugs.some(s=>s===k||s.startsWith(k+'-'));const lvl=parseMulticlass(c).find(x=>x.key==='barbarian')?.lvl||0;return [{id:'hex',label:'Hex · 1d6',formula:'1d6',available:ids.has('hex')||known('hex')},{id:'mark',label:"Hunter’s Mark · 1d6",formula:'1d6',available:ids.has('mark')||known('hunters-mark')},{id:'rage',label:'Ярость · атака Силой',formula:String(lvl>=16?4:lvl>=9?3:2),available:lvl>0&&w.data.wt!=='R'}].filter(x=>x.available);}
+    function normalizeWeaponComponents(raw){
+        return asArray(raw).slice(0,6).filter(x=>x&&typeof x==='object'&&String(x.name||'').trim()&&validFormula(x.formula)).map(x=>({name:String(x.name).trim().slice(0,60),formula:safeRollFormula(x.formula),type:Object.hasOwn(DAMAGE_TYPES,x.type)?x.type:'',mode:x.mode==='selected'?'selected':'every',crit:x.crit!==false}));
+    }
+    function typedWeaponComponents(w,c,opts,count,crits){
+        const list=normalizeWeaponComponents(w?.data?.damageComponents),rows=[];
+        if(!list.length)return {rows};
+        try{
+            const vars=list.some(x=>extendedFormula(x.formula))?formulaVariables(c,w.eqId):{};
+            for(const [index,p] of list.entries()){
+                const selected=Number(opts.components?.[index]||0);
+                if(p.mode==='selected'&&(!Number.isInteger(selected)||selected<0||selected>count))throw Error('Выберите допустимый номер попадания: '+p.name);
+                if(p.mode==='selected'&&!selected)continue;
+                const f=compileFormula(p.formula,vars);
+                if(!validFormula(f))throw Error('Некорректный урон: '+p.name);
+                for(let hit=1;hit<=count;hit++){
+                    if(p.mode==='selected'&&hit!==selected)continue;
+                    const rolled=p.crit&&crits.has(hit)?doubleDamageDice(f):f;
+                    if(!rolled)throw Error('Некорректный критический урон: '+p.name);
+                    rows.push({hit,index,name:p.name,type:p.type,formula:rolled,source:p.formula});
+                }
+            }
+            return {rows};
+        }catch(e){return {error:e.message};}
+    }
     function manualDamagePlan(profile,opts,count,critical,sneak,presets,offAllowed){
         const base=safeRollFormula(opts.off&&offAllowed?profile.offDamage:profile.damage);if(!base)return {error:'Некорректная формула урона.'};
         const modifiers=[],indices=new Set(Array.from({length:count},(_,i)=>i+1));
@@ -3040,9 +3083,15 @@
         const perHitRows=[];
         const perHit=document.createElement('details');perHit.className='tm-per-hit';const phTitle=document.createElement('summary');phTitle.textContent='Доп. урон отдельных попаданий';perHit.append(phTitle);
         for(let i=0;i<4;i++){const l=document.createElement('label'),n=document.createElement('input');n.type='text';n.maxLength=40;n.placeholder='1d8+2';n.setAttribute('aria-label','Доп. урон попадания '+(i+1));fields.push(()=>{if(n!==document.activeElement)n.value=opts.perHit[i];});n.oninput=()=>{opts.perHit[i]=n.value;save();};l.append(document.createTextNode('Попадание '+(i+1)+' '),n);perHit.append(l);perHitRows.push(l);}panel.append(perHit);
+        for(const [index,part] of normalizeWeaponComponents(w.data.damageComponents).entries()){
+            if(part.mode==='every'){const label=document.createElement('small');label.textContent=part.name+' · '+part.formula+' · каждое попадание';panel.append(label);continue;}
+            const l=document.createElement('label'),n=document.createElement('select');l.textContent=part.name+' · '+part.formula+' — попадание ';
+            for(let i=0;i<=4;i++){const o=document.createElement('option');o.value=String(i);o.textContent=i?String(i):'Не применять';n.append(o);}
+            fields.push(()=>{n.value=String(opts.components[index]||0);});n.onchange=()=>{opts.components[index]=Number(n.value);save();};l.append(n);panel.append(l);
+        }
         const preview=document.createElement('div');preview.className='tm-weapon-preview';preview.setAttribute('aria-live','polite');panel.append(preview);
         const reset=document.createElement('button');reset.type='button';reset.className='tm-rb';reset.textContent='Сбросить настройки оружия';reset.onclick=()=>{Object.assign(opts,normalizeWeaponOptions(null));save();};panel.append(reset);
-        panel.tmWeaponKey=weaponOptionKey(c,b);panel.tmRefresh=()=>{fields.forEach(fn=>fn());const count=Math.max(1,Math.min(4,Math.floor(Number(document.getElementById('tm-attack-count')?.value)||1))),crit=!!document.getElementById('tm-critical')?.checked;perHitRows.forEach((row,i)=>row.hidden=i>=count);const plan=manualDamagePlan(profile,opts,count,crit,sneak?safeRollFormula(sneak):'',presets,offAllowed);preview.textContent=plan.error||plan.formulas.map((f,i)=>(i+1)+'. '+f+(plan.crits.has(i+1)?' (крит.)':'')).join('\n');};host.append(panel);panel.tmRefresh();
+        panel.tmWeaponKey=weaponOptionKey(c,b);panel.tmRefresh=()=>{fields.forEach(fn=>fn());const count=Math.max(1,Math.min(4,Math.floor(Number(document.getElementById('tm-attack-count')?.value)||1))),crit=!!document.getElementById('tm-critical')?.checked;perHitRows.forEach((row,i)=>row.hidden=i>=count);const plan=manualDamagePlan(profile,opts,count,crit,sneak?safeRollFormula(sneak):'',presets,offAllowed);const typed=plan.error?{rows:[]}:typedWeaponComponents(w,c,opts,count,plan.crits);preview.textContent=plan.error||typed.error||plan.formulas.map((f,i)=>(i+1)+'. '+f+(plan.crits.has(i+1)?' (крит.)':'')+typed.rows.filter(x=>x.hit===i+1).map(x=>'\n   '+x.name+' · '+(DAMAGE_TYPES[x.type]||'тип не указан')+': '+x.formula).join('')).join('\n');};host.append(panel);panel.tmRefresh();
     }
     // Standard actions share a data-driven handler. Feature-specific controls
     // retain their original event handlers until they are migrated separately.
@@ -3695,9 +3744,15 @@
                 const opts=weaponOptions(activeChar,b);
                 const plan=manualDamagePlan(profile,opts,count,!!document.getElementById('tm-critical')?.checked,sneak?safeRollFormula(sneak):'',weaponPresetChoices(activeChar,weapon),offAllowed);
                 if(plan.error)return alert(plan.error);
+                const typed=typedWeaponComponents(weapon,activeChar,opts,count,plan.crits);if(typed.error)return alert(typed.error);
                 let cmd='&{template:default} {{name='+name+' — урон'+(plan.crits.size?' (крит.)':'')+'}}';
-                for(const [i,rolled] of plan.formulas.entries())cmd+=' {{Урон'+(count>1?' '+(i+1):'')+'=[['+rolled+']]}}';
+                for(const [i,rolled] of plan.formulas.entries()){
+                    const mainType=DAMAGE_TYPES[weapon.data.damageType];
+                    cmd+=' {{Урон'+(mainType?' · '+mainType:'')+(count>1?' '+(i+1):'')+'=[['+rolled+']]}}';
+                    for(const p of typed.rows.filter(x=>x.hit===i+1))cmd+=' {{Урон '+(i+1)+'.'+(p.index+1)+' · '+chatSpellText(p.name,60)+(p.type?' · '+DAMAGE_TYPES[p.type]:'')+'=[['+p.formula+']]}}';
+                }
                 const off=opts.off&&offAllowed,parts=off?profile.offParts:profile.damageParts;cmd+=spellChatField('Расчёт',rollDetail(['Базовая кость '+(off?profile.offDice:profile.damageDice),profile.monk?'Боевые искусства':'',profile.two?'Две руки':'',...parts.map(([k,v])=>k+' '+fmt(v)),opts.extra?'Доп. урон '+opts.extra:'',sneak&&opts.sneak?'Скрытая атака '+sneak+' (попадание '+opts.sneak+')':'',...weaponPresetChoices(activeChar,weapon).filter(p=>opts.presets.includes(p.id)).map(p=>p.label+' '+p.formula),...asArray(opts.perHit).map((v,i)=>v?'Доп. урон '+(i+1)+': '+v:''),plan.crits.size?'Криты: '+[...plan.crits].join(', ')+'; удвоены кости':'']),1200);
+                if(typed.rows.length)cmd+=spellChatField('Компоненты',typed.rows.map(x=>x.name+': '+x.source+' → '+x.formula).join(' · '),600);
                 const old=journalContext;journalContext={name:weapon.name+' · урон',groupName:weapon.name,groupKey:'weapon:'+weapon.eqId,phase:'damage'};try{return pushRoll(cmd,weapon.name+' · урон','damage');}finally{journalContext=old;}
             }
             sendRoll(b.dataset.t, b.dataset.f, b.dataset.ex || '');
