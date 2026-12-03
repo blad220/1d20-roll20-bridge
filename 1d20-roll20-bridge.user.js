@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      22.1
-// @description  v22.1: timed mechanical effects for universal abilities
+// @version      22.2
+// @description  v22.2: runtime ability parameters and dynamic resource costs
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -256,12 +256,13 @@
     function formulaPrompt(label,value){
         return prompt(label+'\n\nПеременные:\n'+formulaHelp(getState().activeChar),value);
     }
-    function mountFormulaHelp(input,c,itemId='',abilityIndex=null){
+    function mountFormulaHelp(input,c,itemId='',abilityIndex=null,extraVars=()=>({})){
+        const getVars=()=>({...formulaVariables(getState().activeChar||c,itemId,abilityIndex),...extraVars()});
         const help=document.createElement('details'),title=document.createElement('summary'),list=document.createElement('div'),preview=document.createElement('small');
         title.textContent='Переменные и функции';const search=document.createElement('input');search.type='search';search.placeholder='Поиск переменной…';const syntax=document.createElement('small');syntax.textContent='min(a,b), max(a,b), floor(a), ceil(a), round(a), abs(a), if(a>=b,x,y). Условия: && (И), || (ИЛИ), ! (НЕ). Для костей: ${rogue.sneak.dice}d6, 1d${monk.die}.';help.append(title,preview,syntax,search,list);
         list.style.cssText='max-height:220px;overflow:auto;display:flex;flex-direction:column;gap:3px';
         const refresh=()=>{
-            const vars=formulaVariables(getState().activeChar||c,itemId,abilityIndex);
+            const vars=getVars();
             list.replaceChildren();
             for(const [key,v] of Object.entries(vars)){
                 if(search.value.trim()&&!('$'+key+' '+v.label).toLowerCase().includes(search.value.trim().toLowerCase()))continue;
@@ -272,7 +273,7 @@
         };
         const update=vars=>{try{preview.textContent=input.value?'Сейчас: '+resolveFormulaVariables(input.value,vars):'Выберите переменную для вставки';}catch(e){preview.textContent=e.message;}};
         help.addEventListener('toggle',()=>{if(help.open)refresh();});search.addEventListener('input',refresh);
-        input.addEventListener('input',()=>update(formulaVariables(getState().activeChar||c,itemId,abilityIndex)));
+        input.addEventListener('input',()=>update(getVars()));
         input.parentElement.append(help);
     }
     const asArray = v => Array.isArray(v) ? v : [];
@@ -2586,6 +2587,12 @@
     }
     function universalAbilityKey(c){return 'tm_universal_abilities_v1:'+resourceKey(c);}
     function readUniversalAbilities(c){try{const x=JSON.parse(localStorage.getItem(universalAbilityKey(c))||'{}');return x&&typeof x==='object'&&!Array.isArray(x)?x:{};}catch(_){return {};}}
+    function abilityInputBounds(a,vars){
+        const min=componentNumber(a.inputMin||'1',vars,'Минимум параметра'),max=componentNumber(a.inputMax||'999',vars,'Максимум параметра');
+        if(max<min)throw Error('Максимум параметра меньше минимума');
+        const value=componentNumber(a.inputDefault||String(min),vars,'Значение параметра');
+        return {min,max,value:Math.max(min,Math.min(max,value))};
+    }
     function universalAbilityEditor(c,id,name,base={},itemId='',abilityIndex=null){
         const current={...base,...readUniversalAbilities(c)[id]},dialog=document.createElement('dialog'),form=document.createElement('form');
         dialog.style.cssText='width:min(540px,92vw);max-height:85vh;overflow:auto;background:#24232d;color:#eee;border:1px solid #76678d;border-radius:10px;padding:16px;font:14px system-ui';
@@ -2593,8 +2600,13 @@
         const el=(tag,t)=>{const n=document.createElement(tag);if(t!==undefined)n.textContent=t;return n;};
         form.append(el('h3',name+' — конструктор способности'));
         const fields={};
-        const field=(k,label,value,choices=null,formula=false)=>{const l=el('label',label),n=el(choices?'select':k==='description'?'textarea':'input');l.style.cssText='display:grid;gap:4px';if(choices)for(const [v,t] of choices){const o=el('option',t);o.value=v;n.append(o);}n.value=String(value??'');l.append(n);form.append(l);fields[k]=n;if(formula)mountFormulaHelp(n,c,itemId,abilityIndex);return n;};
+        const field=(k,label,value,choices=null,formula=false)=>{const l=el('label',label),n=el(choices?'select':k==='description'?'textarea':'input');l.style.cssText='display:grid;gap:4px';if(choices)for(const [v,t] of choices){const o=el('option',t);o.value=v;n.append(o);}n.value=String(value??'');l.append(n);form.append(l);fields[k]=n;if(formula)mountFormulaHelp(n,c,itemId,abilityIndex,()=>{if(!fields.inputLabel?.value.trim()||['inputMin','inputMax','inputDefault'].includes(k))return {};try{const bounds=abilityInputBounds(Object.fromEntries(Object.entries(fields).map(([key,node])=>[key,node.value.trim()])),formulaVariables(c,itemId,abilityIndex));return {'input.amount':{value:bounds.value,label:fields.inputLabel.value.trim()+' — пример, выбирается при применении'}};}catch(_){return {};}});return n;};
         field('description','Описание',current.description||current.note||'');
+        field('inputLabel','Запрашиваемый параметр (пусто = выключен)',current.inputLabel||'');
+        field('inputMin','Минимум параметра',current.inputMin||'1',null,true);
+        field('inputMax','Максимум параметра',current.inputMax||'999',null,true);
+        field('inputDefault','Значение по умолчанию',current.inputDefault||'1',null,true);
+        form.append(el('small','Используйте $input.amount в формулах способности. Границы вычисляются до применения; значение выбирается один раз.'));
         field('activation','Действие',current.activation||'none',[['none','Без расхода действия'],['action','Действие'],['bonus','Бонусное действие'],['reaction','Реакция']]);
         for(const [k,label] of [['attack','Попадание'],['damage','Урон'],['heal','Лечение'],['temp','Временные HP'],['dc','Сложность спасброска'],['condition','Условие применения']])field(k,label+' — формула',current[k]||'',null,true);
         field('damageType','Тип урона',current.damageType||'',[['','Не указан'],...Object.entries(DAMAGE_TYPES)]);
@@ -2616,13 +2628,14 @@
         const controls=el('div');controls.style.cssText='display:flex;gap:8px;flex-wrap:wrap';const save=el('button','Сохранить'),cancel=el('button','Отмена'),remove=el('button','Удалить настройку');save.type='submit';cancel.type=remove.type='button';cancel.onclick=()=>dialog.close();
         remove.onclick=()=>{if(!confirm('Удалить универсальную настройку?'))return;const all=readUniversalAbilities(c);delete all[id];localStorage.setItem(universalAbilityKey(c),JSON.stringify(all));dialog.close();renderDrawer();};
         controls.append(save,cancel,remove);form.append(controls);
-        form.onsubmit=ev=>{ev.preventDefault();const next=Object.fromEntries(Object.entries(fields).map(([k,n])=>[k,n.value.trim()]));for(const k of ['attack','damage','heal','temp','dc','condition','maxUses','cost','effectRounds'])if(next[k]&&!validFormula(next[k]))return alert('Некорректная формула: '+k);if(next.limit!=='none'&&!next.maxUses||next.costSource&&!next.cost)return alert('Укажите лимит или стоимость');if(!parseConditionalMods(next.effectMods)||!parseAdvancedMods(next.effectAdvanced))return alert('Некорректные модификаторы эффекта');const skills=new Set(SKILLS.map(x=>x[0])),stats=new Set(Object.keys(STATS));for(const [k,allowed] of [['effectSkillAdv',skills],['effectSkillDis',skills],['effectSaveAdv',stats],['effectSaveDis',stats]])if(next[k].split(',').map(x=>x.trim()).filter(Boolean).some(x=>!allowed.has(x)))return alert('Неизвестный навык или характеристика: '+k);const all=readUniversalAbilities(c);all[id]=next;try{localStorage.setItem(universalAbilityKey(c),JSON.stringify(all));dialog.close();renderDrawer();}catch(e){alert(e.message);}};
+        form.onsubmit=ev=>{ev.preventDefault();const next=Object.fromEntries(Object.entries(fields).map(([k,n])=>[k,n.value.trim()]));for(const k of ['attack','damage','heal','temp','dc','condition','maxUses','cost','effectRounds'])if(next[k]&&!validFormula(next[k]))return alert('Некорректная формула: '+k);if(next.inputLabel){for(const k of ['inputMin','inputMax','inputDefault'])if(!next[k]||!validFormula(next[k])||/\$\{?input\.amount\b/i.test(next[k]))return alert('Некорректная граница параметра: '+k);}else if(['attack','damage','heal','temp','dc','condition','maxUses','cost','effectRounds'].some(k=>/\$\{?input\.amount\b/i.test(next[k])))return alert('Укажите название запрашиваемого параметра');if(next.limit!=='none'&&!next.maxUses||next.costSource&&!next.cost)return alert('Укажите лимит или стоимость');if(!parseConditionalMods(next.effectMods)||!parseAdvancedMods(next.effectAdvanced))return alert('Некорректные модификаторы эффекта');const skills=new Set(SKILLS.map(x=>x[0])),stats=new Set(Object.keys(STATS));for(const [k,allowed] of [['effectSkillAdv',skills],['effectSkillDis',skills],['effectSaveAdv',stats],['effectSaveDis',stats]])if(next[k].split(',').map(x=>x.trim()).filter(Boolean).some(x=>!allowed.has(x)))return alert('Неизвестный навык или характеристика: '+k);const all=readUniversalAbilities(c);all[id]=next;try{localStorage.setItem(universalAbilityKey(c),JSON.stringify(all));dialog.close();renderDrawer();}catch(e){alert(e.message);}};
         dialog.addEventListener('close',()=>dialog.remove());document.body.append(dialog);dialog.showModal();
     }
     function applyUniversalAbility(c,id,name,itemId='',abilityIndex=null){
         try{
             const a=readUniversalAbilities(c)[id];if(!a)return;
             const vars=formulaVariables(c,itemId,abilityIndex),entries=[],expenses=[],details=[];
+            if(a.inputLabel?.trim()){const b=abilityInputBounds(a,vars),raw=prompt(a.inputLabel+' ('+b.min+'–'+b.max+')',String(b.value));if(raw===null)return;if(!/^\d+$/.test(raw.trim())||Number(raw)<b.min||Number(raw)>b.max)return alert('Введите целое число от '+b.min+' до '+b.max);vars['input.amount']={value:Number(raw),label:a.inputLabel};details.push(a.inputLabel+': '+Number(raw));}
             if(a.condition){const f=compileFormula(a.condition,vars);if(!Number.isFinite(Number(f))||!Number(f))return alert('Условие применения не выполнено.');}
             const usage=readComponentUsage(c),key=JSON.stringify(['ability',id]),period=componentPeriod(c,a.limit),used=usage.find(x=>x.key===key&&x.limit===a.limit&&x.period===period)?.used||0;
             if(a.limit!=='none'){const max=componentNumber(a.maxUses,vars,'Лимит');if(used>=max)return alert('Лимит исчерпан');entries.push([componentUsageKey(c),[...usage.filter(x=>x.key!==key||x.period!==period||x.limit!==a.limit),{key,period,limit:a.limit,used:used+1}]]);expenses.push('Применения: '+(used+1)+'/'+max);}
