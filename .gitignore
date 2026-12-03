@@ -1,0 +1,5 @@
+1d20_character_debug.json
+*_debug.json
+*.zip
+.env
+.env.*
