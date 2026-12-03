@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      20.2
-// @description  v20.2: clickable ability cards and restored sheet rolls
+// @version      20.3
+// @description  v20.3: streamlined sheet; free dice remain in Rolls
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -2823,6 +2823,14 @@
         for(const b of d.querySelectorAll('[data-section=magic] .tm-slot-cell,[data-section=magic] .tm-slot-cell-action')){b.disabled=true;b.tabIndex=-1;}
         // Keep the bound source buttons interactive in the social sheet.
         hide(d.querySelector('#tm-critical')?.closest('label'));
+        const diceSection=sec('dice');
+        if(diceSection){
+            for(const b of diceSection.querySelectorAll('button[data-ce]'))hide(b);
+            const dieButton=diceSection.querySelector('button[data-ce]');if(dieButton)hide(dieButton.parentElement);
+            hide(diceSection.querySelector('#tm-qin')?.parentElement);
+            const heading=diceSection.querySelector('.tm-section-toggle span:last-child');if(heading)heading.textContent='🎯 Настройки проверок';
+            const hint=diceSection.querySelector('.tm-major-content > small');if(hint)hint.textContent='Режим и бонус применяются к проверкам персонажа.';
+        }
         const cardSources=d.querySelectorAll('[data-section=abilities] .tm-weapon-card,[data-section=magic] .tm-spell-entry>.tm-spell');
         for(const src of cardSources){
             const spell=src.matches('.tm-spell');
@@ -2835,7 +2843,7 @@
             for(const n of src.querySelectorAll('.tm-weapon-actions,.tm-manual-weapon,.tm-legacy-feature-controls,.tm-legacy-feature-option'))hide(n);
         }
         hide(d.querySelector('.tm-sheet-viewbar .tm-action-filter')?.closest('label'));
-        const note=document.createElement('div');note.className='tm-sheet-mode-note';note.textContent='Лист: общение, исследование, проверки и свободные броски. Атаки, боевые ресурсы и управление здоровьем — в «Действиях».';d.prepend(note);
+        const note=document.createElement('div');note.className='tm-sheet-mode-note';note.textContent='Лист: общение, исследование и проверки персонажа. Свободные кубики — в «Бросках», боевые действия — в «Действиях».';d.prepend(note);
     }
     function renderDrawer() {
         clearTimeout(spellRefreshTimer);spellRefreshTimer=0;spellRefreshPending=false;
