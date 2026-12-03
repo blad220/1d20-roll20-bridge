@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      20.0
-// @description  v20.0: GitHub distribution; adaptive HP colors and automatic health status
+// @version      20.1
+// @description  v20.1: restore sheet checks, dice and situational bonuses; retain combat dashboard
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -171,7 +171,8 @@
     #tm-d .tm-major-section[data-section=magic]{border-color:#514260;background:#201d2c}#tm-d .tm-major-section[data-section=magic]>h3{color:#c4b5fd}
     #tm-d .tm-major-section[data-section=skills]>h3{color:#93c5fd}#tm-d .tm-major-section[data-section=attacks]>h3{color:#fca5a5}
     #tm-d .tm-major-content{min-width:0}
-    #tm-d[data-mode=rolls] .tm-major-section:not([data-section=dice]),#tm-d[data-mode=sheet] .tm-major-section[data-section=dice]{display:none!important}
+    #tm-d[data-mode=rolls] .tm-major-section:not([data-section=dice]){display:none!important}
+     #tm-d[data-mode=sheet] #tm-critical{display:none}
     #tm-d[data-mode=rolls]{width:min(340px,calc(100vw - 42px))}
     #tm-d .tm-major-content[hidden]{display:none!important}
     #tm-d .tm-major-section.tm-collapsed>h3{margin:0;padding:0;border:0}
@@ -978,7 +979,8 @@
         clearTimeout(t._tm); t._tm = setTimeout(() => { t.style.display = 'none'; }, 2200);
     }
 
-    let rollMode = 'normal', drawerCritical=false;
+    let rollMode = 'normal', drawerCritical=false, sheetCheckBonus=0;
+    function situationalCheckBonus(){return sheetCheckBonus?fmt(sheetCheckBonus):'';}
     let autoSneakAttack = true;
     function sendRoll(title, formula, extra = '', isAttack = false) {
         const { activeChar } = getState();
@@ -986,7 +988,7 @@
         const manual = document.getElementById('tm-roll-mode')?.value || rollMode;
         const kind=isAttack||String(title).startsWith('Атака')?'attack':String(title).startsWith('Спасбросок:')?(title==='Спасбросок: '+STATS.str?'strsave':title==='Спасбросок: '+STATS.dex?'dexsave':'save'):'check';
         const isSave=kind.endsWith('save');const ds=isSave?defenseSave(activeChar,saveStat(title),kind):{};if(title==='Спасбросок: концентрация'&&hasFeat(activeChar,'warcaster'))ds.adv=true;const rule=conditionRoll(readConditions(activeChar),readHealth(activeChar),kind,manual,ds);if(rule.blocked||rule.fail)extra+=' {{Условие=Проверьте ограничение состояния вручную}}';const mode=rule.mode;
-        const d20 = (mode === 'adv' ? '2d20kh1' : mode === 'dis' ? '2d20kl1' : '1d20') + formula + (exhaustionPenalty(activeChar)?fmt(exhaustionPenalty(activeChar)):'') + (isSave?fmt(ds.bonus):'') + ((kind==='attack'||kind.endsWith('save'))?effectRollBonus(activeChar):'')+advancedRollDice(activeChar,kind==='attack'?'rollattack':isSave?'rollsave':'rollcheck',{target:isSave?saveStat(title):Object.keys(STATS).find(k=>title===STATS[k]||title==='Проверка: '+STATS[k]),mode});
+        const d20 = (mode === 'adv' ? '2d20kh1' : mode === 'dis' ? '2d20kl1' : '1d20') + formula + (kind==='attack'?'':situationalCheckBonus()) + (exhaustionPenalty(activeChar)?fmt(exhaustionPenalty(activeChar)):'') + (isSave?fmt(ds.bonus):'') + ((kind==='attack'||kind.endsWith('save'))?effectRollBonus(activeChar):'')+advancedRollDice(activeChar,kind==='attack'?'rollattack':isSave?'rollsave':'rollcheck',{target:isSave?saveStat(title):Object.keys(STATS).find(k=>title===STATS[k]||title==='Проверка: '+STATS[k]),mode});
         const tag = mode === 'adv' ? ' (Преим.)' : (mode === 'dis' ? ' (Помеха)' : '');
         pushRoll('&{template:default} {{name=' + safeRollText(activeChar?.charName || 'Герой') + ': ' + safeRollText(title) + tag + '}} {{Результат=[[' + d20 + ']]}}' + extra, safeRollText(title) + ' (' + d20 + ')');
     }
@@ -1975,7 +1977,7 @@
     function checkProfile(stats,config,key,defaultStat){const v=config.entries[key]||{};const stat=v.stat||defaultStat;let rank=v.rank||'auto';if(rank==='auto'){rank=stats.exp.has(key)?'double':stats.prof.has(key)?'full':config.athlete&&stats.classes.some(c=>c.key==='fighter'&&c.lvl>=7)&&['str','dex','con'].includes(stat)?'athlete':stats.classes.some(c=>c.key==='bard'&&c.lvl>=2)?'half':'none';}const athlete=config.athlete&&stats.classes.some(c=>c.key==='fighter'&&c.lvl>=7)&&['str','dex','con'].includes(stat);const proficiency=rank==='double'?2*stats.pb:rank==='full'?stats.pb:rank==='half'?Math.floor(stats.pb/2):rank==='athlete'?Math.ceil(stats.pb/2):0;return {stat,rank,proficiency,bonus:stats.mods[stat]+proficiency+(v.bonus||0)+(SKILLS.some(a=>a[0]===key)?stats.gearBonuses?.[key]||0:0),reliable:rogueReliable(stats.classes,rank),adv:!!v.adv||config.enhance===stat||!!stats.gearSkillAdv?.has(key),dis:!!v.dis||!!stats.gearSkillDis?.has(key)};}
     function checkMode(c,profile,manual){return conditionRoll(readConditions(c),readHealth(c),'check',manual,profile).mode;}
     function checkDice(mode,reliable){const die=mode==='adv'?'2d20kh1':mode==='dis'?'2d20kl1':'1d20';return reliable?'{'+die+',10}kh1':die;}
-    function rollCheck(c,key,label,stat){const cfg=readChecks(c),p=checkProfile(calcStats(c),cfg,key,stat),mode=checkMode(c,p,document.getElementById('tm-roll-mode')?.value||rollMode);const dice=checkDice(mode,p.reliable);const guidance=(cfg.guidance||activeEffectIds(c).has('guidance'))&&confirm('Добавить Guidance (+1d4)?');const inspiration=cfg.inspiration&&confirm('Добавить Bardic Inspiration (1d'+cfg.inspiration+')?');const formula=dice+fmt(p.bonus)+(exhaustionPenalty(c)?fmt(exhaustionPenalty(c)):'')+(guidance?'+1d4':'')+(inspiration?'+1d'+cfg.inspiration:'')+advancedRollDice(c,'rollcheck',{target:key,mode});pushRoll('&{template:default} {{name='+safeRollText(c.charName||'Герой')+': '+safeRollText(label)+'}} {{Результат=[['+formula+']]}}',label+' ('+formula+')');}
+    function rollCheck(c,key,label,stat){const cfg=readChecks(c),p=checkProfile(calcStats(c),cfg,key,stat),mode=checkMode(c,p,document.getElementById('tm-roll-mode')?.value||rollMode);const dice=checkDice(mode,p.reliable);const guidance=(cfg.guidance||activeEffectIds(c).has('guidance'))&&confirm('Добавить Guidance (+1d4)?');const inspiration=cfg.inspiration&&confirm('Добавить Bardic Inspiration (1d'+cfg.inspiration+')?');const formula=dice+fmt(p.bonus)+situationalCheckBonus()+(exhaustionPenalty(c)?fmt(exhaustionPenalty(c)):'')+(guidance?'+1d4':'')+(inspiration?'+1d'+cfg.inspiration:'')+advancedRollDice(c,'rollcheck',{target:key,mode});pushRoll('&{template:default} {{name='+safeRollText(c.charName||'Герой')+': '+safeRollText(label)+'}} {{Результат=[['+formula+']]}}',label+' ('+formula+')');}
     function mountChecks(host,c){if(!host)return;host.replaceChildren();const cfg=readChecks(c),stats=calcStats(c);const el=(tag,t)=>{const n=document.createElement(tag);if(t!==undefined)n.textContent=t;return n;};const save=()=>{try{localStorage.setItem(checkKey(c),JSON.stringify(cfg));renderDrawer();}catch(e){alert('Ошибка сохранения: '+e.message);}};const btn=(t,f)=>{const b=el('button',t);b.type='button';b.className='tm-rb';b.onclick=f;host.append(b);};for(const [key,label,stat] of SKILLS.filter(a=>['perception','investigation','insight'].includes(a[0]))){const p=checkProfile(stats,cfg,key,stat),mode=checkMode(c,p,'normal');host.append(el('div','Пассивная '+label+': '+(10+p.bonus+exhaustionPenalty(c)+(mode==='adv'?5:mode==='dis'?-5:0)+(hasFeat(c,'observant')&&['perception','investigation'].includes(key)?5:0))));}if(hasRemarkableAthlete(c))btn('Remarkable Athlete: '+(cfg.athlete?'ВКЛ':'ВЫКЛ'),()=>{cfg.athlete=!cfg.athlete;save();});btn('Guidance (ручной): '+(cfg.guidance?'ВКЛ':'ВЫКЛ'),()=>{cfg.guidance=!cfg.guidance;save();});btn('Bardic Inspiration: '+(cfg.inspiration?'d'+cfg.inspiration:'нет'),()=>{const v=prompt('Размер кости: 0, 6, 8, 10, 12',String(cfg.inspiration));if(v===null||!v.trim())return;const n=Number(v);if(![0,6,8,10,12].includes(n))return alert('Неверный размер');cfg.inspiration=n;save();});const select=(opts)=>{const n=el('select');for(const [v,t] of opts){const o=el('option',t);o.value=v;n.append(o);}return n;};const enh=select([['','Enhance Ability: нет'],...Object.entries(STATS)]);enh.value=cfg.enhance;enh.onchange=()=>{cfg.enhance=enh.value;save();};host.append(enh);const opts=[...SKILLS,...Object.entries(STATS).map(([k,t])=>[k,t,k]),['tool','Инструмент','dex']];const pick=select(opts.map(([k,t])=>[k,t]));host.append(pick);btn('Настроить выбранную проверку',()=>{const key=pick.value,v=cfg.entries[key],st=prompt('Характеристика: auto, str, dex, con, int, wis, cha',v.stat||'auto');if(st===null)return;if(st!=='auto'&&!Object.hasOwn(STATS,st))return alert('Неверная характеристика');const rank=prompt('Владение: auto, none, half, full, double',v.rank);if(rank===null)return;if(!['auto','none','half','full','double'].includes(rank))return alert('Неверное владение');const raw=prompt('Числовой бонус',String(v.bonus));if(raw===null||!raw.trim())return;const bonus=Number(raw);if(!Number.isInteger(bonus)||bonus< -20||bonus>20)return alert('Неверный бонус');cfg.entries[key]={stat:st==='auto'?'':st,rank,bonus,adv:confirm('Преимущество?'),dis:confirm('Помеха?')};save();});btn('Бросок инструмента',()=>{const name=prompt('Название инструмента','Инструмент');if(name?.trim())rollCheck(c,'tool',name,'dex');});}
 
     // Feat overlay: manually selected; does not duplicate builder ASIs.
@@ -2781,7 +2783,7 @@
             const score=stats.scores[k],base=baseline.scores[k],delta=score-base;
             return '<div class="tm-ability-score'+(delta>0?' tm-stat-up':delta<0?' tm-stat-down':'')+'" title="'+esc('Без модификаторов экипировки и эффектов: '+base+'; итог: '+score+'; модификатор: '+fmt(stats.mods[k]))+'"><span>'+esc(label)+'</span><b>'+score+'</b><small>Мод. '+fmt(stats.mods[k])+'</small></div>';
         }).join('');
-        return '<div class="tm-sec">Характеристики</div><div class="tm-ability-grid">'+cells+'</div><div class="tm-sheet-hp">'+'<b class="tm-hp-number" style="color:'+(healthPresentation(hp)?.tone||'#a1a1aa')+'">'+esc(hp?'HP '+hp.hp+'/'+hp.max:'HP —')+'</b>'+healthMeterMarkup(hp)+'<small>'+esc(hp?(hp.estimated?'Максимум оценочный':''):'Настройте HP в Действиях')+'</small><div class="tm-combat-status">'+healthStatusMarkup(hp)+'</div>'+'</div><div class="tm-sec">Проверки и спасброски (бонусы)</div>';
+        return '<div class="tm-sec">Характеристики</div><div class="tm-ability-grid">'+cells+'</div><div class="tm-sheet-hp">'+'<b class="tm-hp-number" style="color:'+(healthPresentation(hp)?.tone||'#a1a1aa')+'">'+esc(hp?'HP '+hp.hp+'/'+hp.max:'HP —')+'</b>'+healthMeterMarkup(hp)+'<small>'+esc(hp?(hp.estimated?'Максимум оценочный':''):'Настройте HP в Действиях')+'</small><div class="tm-combat-status">'+healthStatusMarkup(hp)+'</div>'+'</div><div class="tm-sec">Проверки и спасброски · нажмите для броска</div>';
     }
     function separateSheetAndCombat(d,c){
         const sheet=d.dataset.mode==='sheet', actions=d.dataset.mode==='actions';
@@ -2794,6 +2796,8 @@
             const details=(key,label)=>{const det=document.createElement('details');det.open=combatCenterOpen.get(resourceKey(c)+key)??false;const summary=document.createElement('summary');summary.textContent=label;det.append(summary);det.addEventListener('toggle',()=>{if(det.isConnected)combatCenterOpen.set(resourceKey(c)+key,det.open);});center.append(det);return det;};
             const checks=details('sheet-checks','🎯 Проверки, навыки и спасброски');const grid=document.createElement('div');grid.className='tm-sheet-check-grid';checks.append(grid);
             for(const source of combatRolls){const b=source.cloneNode(true);b.removeAttribute('id');b.onclick=()=>invokeRollAction(source);grid.append(b);}
+            const checkHost=d.querySelector('#tm-checks');if(checkHost)checks.append(checkHost);
+            const dice=details('free-dice','🎲 Кубики и произвольные броски');const diceSource=sec('dice');if(diceSource)dice.append(diceSource);
             const health=details('health-detail','❤️ Особые изменения HP и отдых');
             const healthSource=d.querySelector('#tm-health'),rest=d.querySelector('#tm-rest');
             if(healthSource){for(const b of healthSource.querySelectorAll('button'))if(/^(Получить урон|Лечение|Настроить HP)$/.test(b.textContent.trim()))hide(b);hide(healthSource.querySelector('.tm-health-summary'));health.append(healthSource);}
@@ -2813,11 +2817,21 @@
         hide(d.querySelector('#tm-effects'));const effects=d.querySelector('#tm-effects')?.previousElementSibling;if(effects?.classList.contains('tm-sec'))hide(effects);
         for(const b of d.querySelectorAll('#tm-resources .tm-resource-row button'))if(['−','+'].includes(b.textContent.trim()))hide(b);
         for(const b of d.querySelectorAll('[data-section=magic] .tm-slot-cell,[data-section=magic] .tm-slot-cell-action')){b.disabled=true;b.tabIndex=-1;}
-        for(const b of combatRolls){const span=document.createElement('span');span.className='tm-sheet-static-stat';span.innerHTML=b.innerHTML;span.title=b.dataset.tmTooltip||b.title||'';b.replaceWith(span);}
+        // Keep the bound source buttons interactive in the social sheet.
+        hide(d.querySelector('#tm-critical')?.closest('label'));
         const cardSources=d.querySelectorAll('[data-section=abilities] .tm-weapon-card,[data-section=magic] .tm-spell-entry>.tm-spell');
-        for(const src of cardSources){for(const b of src.querySelectorAll('button'))if(b.closest('.tm-weapon-card,.tm-spell')===src&&!src.contains(b.closest('details'))&&!b.matches('.tm-card-more,.tm-slot-tab,.tm-slot-level,.tm-edit-spell,.tm-item-ref-button')&&!/^(Настроить|Справочник)$/.test(b.textContent.trim()))hide(b);for(const n of src.querySelectorAll('.tm-spell-actions,.tm-weapon-actions,.tm-manual-weapon'))hide(n);}
+        for(const src of cardSources){
+            const spell=src.matches('.tm-spell');
+            const combatSpell=spell&&!!src.querySelector('[data-spell-roll=attack],[data-spell-roll=damage]');
+            for(const b of src.querySelectorAll('button')){
+                if(b.closest('.tm-weapon-card,.tm-spell')!==src||b.matches('.tm-card-more,.tm-slot-tab,.tm-slot-level,.tm-edit-spell,.tm-item-ref-button,.tm-spell-share')||/^(Настроить|Справочник|Описание в чат)$/.test(b.textContent.trim()))continue;
+                if(spell){if(combatSpell&&b.matches('[data-spell-roll],.tm-source-roll'))hide(b);}
+                else if(b.matches('[data-feature-roll],[data-weapon-roll],[data-manual-feature],[data-crit-dice]')||/^(Применить \(|🎲 Остаток:)/.test(b.textContent.trim()))hide(b);
+            }
+            for(const n of src.querySelectorAll('.tm-weapon-actions,.tm-manual-weapon,.tm-legacy-feature-controls,.tm-legacy-feature-option'))hide(n);
+        }
         hide(d.querySelector('.tm-sheet-viewbar .tm-action-filter')?.closest('label'));
-        const note=document.createElement('div');note.className='tm-sheet-mode-note';note.textContent='Лист: характеристики и настройки. Броски, здоровье, эффекты и боевые счётчики — в «Действиях».';d.prepend(note);
+        const note=document.createElement('div');note.className='tm-sheet-mode-note';note.textContent='Лист: общение, исследование, проверки и свободные броски. Атаки, боевые ресурсы и управление здоровьем — в «Действиях».';d.prepend(note);
     }
     function renderDrawer() {
         clearTimeout(spellRefreshTimer);spellRefreshTimer=0;spellRefreshPending=false;
@@ -2900,6 +2914,7 @@
         ['1d4','1d6','1d8','1d10','1d12','1d20','1d100'].forEach(die => { h += '<button class="tm-rb" style="flex:1;padding:4px 2px" data-ct="Кубик ' + die + '" data-ce="' + die + '">' + die + '</button>'; });
         h += '</div><div style="display:flex;gap:4px;margin-bottom:8px"><input id="tm-qin" placeholder="Своя формула (напр. 2d6+3)" style="flex:1;padding:4px 7px;background:#27272a;color:#fff;border:1px solid #3f3f46;border-radius:5px;font-size:11px"><button id="tm-qgo" style="background:#4f46e5;padding:4px 9px;font-size:11px">Бросить</button></div>';
 
+        h += '<label style="display:flex;align-items:center;gap:6px;margin:6px 0">Ситуационный бонус к проверкам / спасброскам <input id="tm-check-bonus" type="number" min="-100" max="100" step="1" style="width:64px" value="'+sheetCheckBonus+'"></label><small>Чистые кубики и произвольные формулы не получают этот бонус.</small>';
         captureSection("dice");
         // 1. Характеристики + Кости хитов по каждому классу + Смерть
         h += '<div class="tm-sec" style="color:#fbbf24">⚡ ' + esc(activeChar.charName || 'Герой') + ' (Ур. ' + lvl + ' · БМ ' + fmt(pb) + ')</div><div style="display:grid;grid-template-columns:repeat(3,1fr);gap:4px">';
@@ -2920,7 +2935,7 @@
             const sv = mods[k] + (saves.has(k) ? pb : 0);
             h += '<button class="tm-rb" data-t="Спасбросок: ' + lbl + '" data-f="' + fmt(sv) + '">' + (saves.has(k)?'• ':'') + lbl.slice(0,3) + ' <b>' + fmt(sv) + '</b></button>';
         });
-        h += '</div>';
+        h += '<button class="tm-rb" data-t="Спасбросок: концентрация" data-f="'+fmt(mods.con+(saves.has('con')?pb:0))+'" data-ex=" {{Сл=10 (или половина урона)}}">Концентрация</button></div>';
 
         captureSection("character");
         // 3. Атаки и классовые боевые способности
@@ -3073,7 +3088,7 @@
         // 7. Навыки
         h += '<div style="display:grid;grid-template-columns:repeat(2,1fr);gap:4px">';
         const skillStats=calcStats(activeChar),skillConfig=readChecks(activeChar);
-        let ownedOnly=true;try{ownedOnly=localStorage.getItem('tm_owned_skills_only_v1')!=='0';}catch(_){}
+        let ownedOnly=false;try{ownedOnly=localStorage.getItem('tm_owned_skills_only_v1')==='1';}catch(_){}
         const skillRows=SKILLS.map(([k,name,st])=>({k,name,st,p:checkProfile(skillStats,skillConfig,k,st)}));
         const trained=r=>['full','double'].includes(r.p.rank)||!!skillStats.gearBonuses?.[r.k]||!!skillStats.gearSkillAdv?.has(r.k);
         const visibleSkills=skillRows.filter(r=>!ownedOnly||trained(r)).sort((a,b)=>Number(trained(b))-Number(trained(a)));
@@ -3178,6 +3193,7 @@
         mountSheetResize(d);
         d.scrollTop = prevScroll;
 
+        const bonusInput=d.querySelector('#tm-check-bonus');if(bonusInput)bonusInput.oninput=()=>{const n=Number(bonusInput.value);sheetCheckBonus=Number.isInteger(n)&&n>=-100&&n<=100?n:0;bonusInput.setCustomValidity(Number.isInteger(n)&&n>=-100&&n<=100?'':'Целое число от -100 до 100');};
         const modeSelect = document.getElementById('tm-roll-mode');
         if (modeSelect) { modeSelect.value = rollMode; modeSelect.onchange = () => { rollMode = modeSelect.value; renderDrawer(); }; }
         const attackSelect = document.getElementById('tm-attack-count');
@@ -3201,6 +3217,7 @@
             sneakToggle.onchange = () => { autoSneakAttack = sneakToggle.checked; };
         }
 
+        document.getElementById('tm-qin').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();document.getElementById('tm-qgo').click();}});
         document.getElementById('tm-qgo').onclick = () => {
             const val = document.getElementById('tm-qin').value.trim();
             if (val) { if (!validFormula(val)) return alert('Формула содержит недопустимые символы или слишком длинная.'); const f = safeRollFormula(val); pushRoll('&{template:default} {{name=' + safeRollText(activeChar.charName||'Герой') + ': Бросок}} {{Формула=' + f + '}} {{Результат=[[' + f + ']]}}', f); }
