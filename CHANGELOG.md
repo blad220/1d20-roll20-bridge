@@ -1,3 +1,9 @@
+## v21.6
+
+- Add custom armor and shield creation and editing.
+- Add custom weapon damage type metadata and inventory preview.
+- Add item and ability context variables to supported equipment roll paths and formula help.
+
 ## v21.5
 
 - Compile extended formulas locally with a restricted expression parser (no eval).
