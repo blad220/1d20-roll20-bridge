@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      20.6
-// @description  v20.6: equipped Wraps of Unarmed Prowess bonuses
+// @version      20.7
+// @description  v20.7: weapon grip and mastery controls
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -1850,7 +1850,7 @@
         return renderMemo(c,'equipment',dependencies,()=>computeEquipment(c),true);
     }
     function computeEquipment(c){let x={};try{x=JSON.parse(localStorage.getItem(equipmentKey(c))||'{}')||{};}catch(_){}const items=inventoryItems(c),ids=new Set(items.map(i=>i.eqId));const valid=k=>typeof k==='string'&&ids.has(k)?k:'';const config=Object.create(null);
-        for(const i of items){const v=x.config?.[i.eqId]||{},a=ARMOR_CATALOG[itemReferenceSlug(i)]||({LA:'light',MA:'medium',HA:'heavy',S:'shield'}[i.data?.at]?{type:{LA:'light',MA:'medium',HA:'heavy',S:'shield'}[i.data.at],ac:i.data.ac}:{}),type=['light','medium','heavy','shield'].includes(v.type)?v.type:(a.type||'none');const mods={};for(const k of ['ac','attack','damage',...GEAR_EFFECT_KEYS,...Object.keys(STATS),...SKILLS.map(a=>a[0])])mods[k]=healthInt(v.mods?.[k],-20,20,0);config[i.eqId]={advancedMods:normalizeAdvancedMods(v.advancedMods),stackGroup:normalizeStackGroup(v.stackGroup),weight:Math.max(0,Math.min(100000,finiteNumber(v.weight,0))),knownWeight:!!v.knownWeight,bonus:healthInt(v.bonus,0,3,0),ac:healthInt(v.ac,0,30,0)||a.ac||0,type,two:!!v.two||weaponProperties(i.data).has('two-handed'),ammo:!!v.ammo,used:healthInt(v.used,0,999999,0),attuned:!!v.attuned,proficient:v.proficient!==false,versatile:safeRollFormula(v.versatile||'')||'',grip:!!v.grip,ammoId:valid(v.ammoId),style:['none','archery','dueling','twoWeapon'].includes(v.style)?v.style:'none',power:!!v.power,slot:Object.hasOwn(RPG_SLOTS,v.slot)?v.slot:unarmedWrapBonus(i)?'hands':'other',mods,statFloors:Object.fromEntries(Object.keys(STATS).map(k=>[k,healthInt(v.statFloors?.[k],0,30,0)])),note:String(v.note||'').slice(0,2000),abilityName:String(v.abilityName||'').slice(0,100),abilityFormula:safeRollFormula(v.abilityFormula||''),requiresAttunement:!!v.requiresAttunement,rarity:Object.hasOwn(GEAR_RARITIES,v.rarity)?v.rarity:'unknown',chargeMax:healthInt(v.chargeMax,0,100,0),charges:healthInt(v.charges,0,healthInt(v.chargeMax,0,100,0),0),skillRanks:Object.fromEntries(SKILLS.map(([k])=>[k,['full','double'].includes(v.skillRanks?.[k])?v.skillRanks[k]:'none'])),skillAdv:asArray(v.skillAdv).filter(k=>SKILLS.some(a=>a[0]===k)),skillDis:asArray(v.skillDis).filter(k=>SKILLS.some(a=>a[0]===k)),saveAdv:asArray(v.saveAdv).filter(k=>Object.hasOwn(STATS,k)),saveDis:asArray(v.saveDis).filter(k=>Object.hasOwn(STATS,k)),resistance:String(v.resistance||'').slice(0,300),immunity:String(v.immunity||'').slice(0,300),extraDamage:safeRollFormula(v.extraDamage||''),extraDamageType:String(v.extraDamageType||'').slice(0,80),abilities:normalizeGearAbilities(v.abilities)};}
+        for(const i of items){const v=x.config?.[i.eqId]||{},a=ARMOR_CATALOG[itemReferenceSlug(i)]||({LA:'light',MA:'medium',HA:'heavy',S:'shield'}[i.data?.at]?{type:{LA:'light',MA:'medium',HA:'heavy',S:'shield'}[i.data.at],ac:i.data.ac}:{}),type=['light','medium','heavy','shield'].includes(v.type)?v.type:(a.type||'none');const mods={};for(const k of ['ac','attack','damage',...GEAR_EFFECT_KEYS,...Object.keys(STATS),...SKILLS.map(a=>a[0])])mods[k]=healthInt(v.mods?.[k],-20,20,0);config[i.eqId]={advancedMods:normalizeAdvancedMods(v.advancedMods),stackGroup:normalizeStackGroup(v.stackGroup),weight:Math.max(0,Math.min(100000,finiteNumber(v.weight,0))),knownWeight:!!v.knownWeight,bonus:healthInt(v.bonus,0,3,0),ac:healthInt(v.ac,0,30,0)||a.ac||0,type,two:!!v.two||weaponProperties(i.data).has('two-handed'),ammo:!!v.ammo,used:healthInt(v.used,0,999999,0),attuned:!!v.attuned,proficient:v.proficient!==false,versatile:weaponVersatile(i,v),grip:!!v.grip,ammoId:valid(v.ammoId),style:['none','archery','dueling','twoWeapon'].includes(v.style)?v.style:'none',power:!!v.power,slot:Object.hasOwn(RPG_SLOTS,v.slot)?v.slot:unarmedWrapBonus(i)?'hands':'other',mods,statFloors:Object.fromEntries(Object.keys(STATS).map(k=>[k,healthInt(v.statFloors?.[k],0,30,0)])),note:String(v.note||'').slice(0,2000),abilityName:String(v.abilityName||'').slice(0,100),abilityFormula:safeRollFormula(v.abilityFormula||''),requiresAttunement:!!v.requiresAttunement,rarity:Object.hasOwn(GEAR_RARITIES,v.rarity)?v.rarity:'unknown',chargeMax:healthInt(v.chargeMax,0,100,0),charges:healthInt(v.charges,0,healthInt(v.chargeMax,0,100,0),0),skillRanks:Object.fromEntries(SKILLS.map(([k])=>[k,['full','double'].includes(v.skillRanks?.[k])?v.skillRanks[k]:'none'])),skillAdv:asArray(v.skillAdv).filter(k=>SKILLS.some(a=>a[0]===k)),skillDis:asArray(v.skillDis).filter(k=>SKILLS.some(a=>a[0]===k)),saveAdv:asArray(v.saveAdv).filter(k=>Object.hasOwn(STATS,k)),saveDis:asArray(v.saveDis).filter(k=>Object.hasOwn(STATS,k)),resistance:String(v.resistance||'').slice(0,300),immunity:String(v.immunity||'').slice(0,300),extraDamage:safeRollFormula(v.extraDamage||''),extraDamageType:String(v.extraDamageType||'').slice(0,80),abilities:normalizeGearAbilities(v.abilities)};}
         const main=valid(x.main),off=valid(x.off),armor=valid(x.armor);return {enabled:!!x.enabled,main,off:main===off||config[main]?.two||config[main]?.grip?'':off,armor,extra:[...new Set(asArray(x.extra).filter(id=>ids.has(id)&&config[id]?.type==='none'&&!items.find(i=>i.eqId===id)?.data?.wpn))],config,featureEffects:characterFeatureEffects(c)};}
     function activeGear(e){return [...new Set([e.main,e.off,e.armor,...(e.extra||[])].filter(Boolean))].map(id=>e.config[id]).filter(v=>v&&(!v.requiresAttunement||v.attuned)).concat(e.featureEffects||[]);}
     function gearActions(c){const e=readEquipment(c);return inventoryItems(c).filter(i=>[e.main,e.off,e.armor,...e.extra].includes(i.eqId)).map(i=>({id:i.eqId,name:i.name,v:e.config[i.eqId],weapon:!!i.data?.wpn})).filter(a=>a.v&&(!a.v.requiresAttunement||a.v.attuned));}
@@ -1953,6 +1953,53 @@
     function equipmentBonuses(e){return resolveStacking(bonusSources(e)).totals;}
     function equipmentSummary(items,e,mods,capacity){let weight=0,unknown=0,attuned=0;for(const i of items){const v=e.config[i.eqId];if(v?.attuned)attuned++;if(v?.knownWeight)weight+=v.weight*Math.max(0,finiteNumber(i.qty,1)-(v.ammo?v.used:0));else unknown++;}const armor=e.config[e.armor],shield=e.config[e.off];let ac=10+mods.dex;if(armor&&['light','medium','heavy'].includes(armor.type)&&armor.ac>0)ac=armor.ac+(armor.type==='light'?mods.dex:armor.type==='medium'?Math.min(2,mods.dex):0)+armor.bonus;if(shield?.type==='shield')ac+=(shield.ac||2)+shield.bonus;return {ac,weight,unknown,attuned,capacity};}
     function weaponProperties(data){const raw=Array.isArray(data?.pr)?data.pr:typeof data?.pr==='string'?data.pr.split(/[,;|\s]+/):[];const aliases={F:'finesse',L:'light',H:'heavy',R:'reach',T:'thrown',LD:'loading',A:'ammunition',V:'versatile','2H':'two-handed',TH:'two-handed'};return new Set(raw.map(x=>aliases[String(x).toUpperCase()]||String(x).toLowerCase()));}
+    const MASTERY_RULES={cleave:'После попадания: отдельная атака по соседней цели, один раз за ход; положительный модификатор характеристики к её урону не прибавляется.',graze:'При промахе: урон равен положительному модификатору характеристики.',nick:'Дополнительная атака свойства Light в составе действия Атака, один раз за ход.',push:'При попадании: оттолкнуть цель размера Large или меньше до 10 футов.',sap:'При попадании: помеха следующей атаке цели до начала вашего следующего хода.',slow:'При попадании с уроном: скорость цели −10 футов до начала вашего следующего хода; не суммируется.',topple:'При попадании: спасбросок Телосложения, при провале цель падает ничком.',vex:'При попадании с уроном: преимущество следующей атаке по той же цели до конца вашего следующего хода.'};
+    const WEAPON_MASTERIES={club:'slow',dagger:'nick',greatclub:'push',handaxe:'vex',javelin:'slow','light-hammer':'nick',mace:'sap',quarterstaff:'topple',sickle:'nick',spear:'sap',dart:'vex','light-crossbow':'slow',shortbow:'vex',sling:'slow',battleaxe:'topple',flail:'sap',glaive:'graze',greataxe:'cleave',greatsword:'graze',halberd:'cleave',lance:'topple',longsword:'sap',maul:'topple',morningstar:'sap',pike:'push',rapier:'vex',scimitar:'nick',shortsword:'vex',trident:'topple',warhammer:'push',warpick:'sap',whip:'slow',blowgun:'vex','hand-crossbow':'vex','heavy-crossbow':'push',longbow:'slow',musket:'slow',pistol:'vex'};
+    const VERSATILE_DICE={battleaxe:'1d10',longsword:'1d10',quarterstaff:'1d8',spear:'1d8',trident:'1d10',warhammer:'1d10',warpick:'1d10'};
+    function weaponBaseKey(w){
+        const values=[w.slug,w.data?.s,w.data?.slug,w.key,w.name].filter(v=>typeof v==='string').map(v=>v.toLowerCase().trim().replace(/\s+/g,'-'));
+        const keys=Object.keys(WEAPON_MASTERIES).sort((a,b)=>b.length-a.length);
+        return keys.find(k=>values.some(v=>v===k||v.startsWith(k+'-')||v.endsWith('-'+k)))||'';
+    }
+    function weaponVersatile(w,v={}){
+        const raw=[v.versatile,w.data?.versatile,w.data?.versatileDamage,w.data?.dmg2,w.data?.dmgTwoHanded].find(x=>typeof x==='string'&&/^\d+d\d+$/i.test(x));
+        return raw||VERSATILE_DICE[weaponBaseKey(w)]||'';
+    }
+    function weaponMastery(w){
+        const direct=[w.data?.mastery,w.data?.masteryProperty,w.data?.wm,w.mastery].find(x=>typeof x==='string'&&Object.hasOwn(MASTERY_RULES,x.toLowerCase()));
+        return direct?.toLowerCase()||WEAPON_MASTERIES[weaponBaseKey(w)]||'';
+    }
+    function weaponMasteryKey(c,w){return 'tm_weapon_mastery_v1:'+resourceKey(c)+':'+(weaponBaseKey(w)||w.eqId);}
+    function mountWeaponTraits(host,c,b){
+        const action=resolveWeaponAction(c,b.dataset.eqid);if(!action)return;
+        const w=action.weapon,e=readEquipment(c),v=e.config[w.eqId],versatile=weaponVersatile(w,v),mastery=weaponMastery(w);
+        const row=document.createElement('div');row.style.cssText='display:flex;gap:5px;flex-wrap:wrap;align-items:center';
+        const button=(label,fn)=>{const n=document.createElement('button');n.type='button';n.className='tm-rb';n.textContent=label;n.onclick=fn;row.append(n);return n;};
+        if(versatile){
+            const n=button(v.grip?'Хват: 2 руки':'Хват: 1 рука',()=>{
+                const fresh=readEquipment(c),cfg=fresh.config[w.eqId];if(!cfg)return;
+                if(!cfg.grip&&fresh.off&&fresh.off!==w.eqId&&!confirm('Освободить вторую руку? Предмет будет снят в рюкзак.'))return;
+                cfg.versatile=versatile;cfg.grip=!cfg.grip;
+                if(cfg.grip){if(fresh.off===w.eqId){fresh.main=w.eqId;fresh.off='';}else if(fresh.main===w.eqId)fresh.off='';else if(fresh.off)return alert('Сначала экипируйте оружие в основную руку.');}
+                try{localStorage.setItem(equipmentKey(c),JSON.stringify(fresh));renderDrawer();}catch(err){alert('Не удалось сохранить хват.');}
+            });n.title='Урон двумя руками: '+versatile;
+        }
+        if(mastery&&rules2024(c)){
+            const key=weaponMasteryKey(c,w),enabled=localStorage.getItem(key)==='1';
+            const toggle=button((enabled?'✓ ':'○ ')+'Mastery: '+mastery,()=>{if(!enabled&&!confirm('Персонаж действительно выбрал мастерство этого вида оружия?'))return;localStorage.setItem(key,enabled?'0':'1');renderDrawer();});toggle.title=MASTERY_RULES[mastery];
+            if(enabled){const apply=button('Применить '+mastery,()=>{
+                const current=resolveWeaponAction(c,w.eqId);if(!current)return;const p=current.profile,st=calcStats(c);
+                if(!confirm('Условия '+mastery+' выполнены?\n'+MASTERY_RULES[mastery]))return;
+                let cmd='&{template:default} {{name='+safeRollText(w.name+' — '+mastery)+'}}'+spellChatField('Эффект',MASTERY_RULES[mastery]);
+                if(mastery==='topple')cmd+=spellChatField('Сл Телосложения',8+p.mod+st.pb);
+                if(mastery==='graze')cmd+=' {{Урон=[['+Math.max(0,p.mod)+']]}}';
+                if(mastery==='cleave')cmd+=' {{Атака=[['+spellAttackFormula(c,p.attack,rollMode,current.kind,w.eqId).formula+']]}}'+spellChatField('Урон при попадании',p.damageDice+fmt(p.damageParts.reduce((sum,x)=>sum+x[1],0)-Math.max(0,p.mod)));
+                if(mastery==='nick')cmd+=spellChatField('Учёт','Дополнительная атака вручную, без бонусного действия.');
+                const old=journalContext;journalContext={record:true,name:w.name+' · '+mastery,groupKey:'weapon:'+w.eqId,groupName:w.name,phase:'mastery'};try{return pushRoll(cmd,mastery,'feature');}finally{journalContext=old;}
+            });apply.title=MASTERY_RULES[mastery];}
+        }
+        if(row.childElementCount)host.append(row);
+    }
     function weaponProfile(w,e,mods,pb){const p=weaponProperties(w.data),v=e.config[w.eqId]||{},ranged=w.data.wt==='R',mod=ranged?mods.dex:p.has('finesse')?Math.max(mods.str,mods.dex):mods.str,magic=(!v.requiresAttunement||v.attuned)?v.bonus||0:0,gear=equipmentBonuses({...e,main:e.main===w.eqId?e.main:'',off:e.config[e.off]?.type==='shield'||e.off===w.eqId?e.off:''}),proficient=v.proficient!==false,two=!!v.two||p.has('two-handed')||!!(v.grip&&v.versatile),off=e.off===w.eqId,other=e.main===w.eqId?e.off:e.main,dueling=v.style==='dueling'&&!ranged&&!two&&(!other||e.config[other]?.type==='shield'),power=!!v.power&&proficient&&(ranged||p.has('heavy'));const damageDice=safeRollFormula(v.grip&&v.versatile?v.versatile:w.data.dmg||'1d6')||'1d6',offDice=safeRollFormula(w.data.dmg||'1d6')||'1d6',damageParts=[['Характеристика',mod],['Магический бонус',magic],['Экипировка',gear.damage||0],['Дуэлянт',dueling?2:0],['Силовая атака',power?10:0]],offParts=[['Характеристика (вторая рука)',v.style==='twoWeapon'?mod:Math.min(0,mod)],['Магический бонус',magic],['Экипировка',gear.damage||0],['Силовая атака',power?10:0]];return {p,mod,two,off,damageDice,damageParts,offDice,offParts,attackParts:[['Модификатор характеристики',mod],['Владение оружием',proficient?pb:0],['Магический бонус',magic],['Экипировка',gear.attack||0],['Стиль стрельбы',v.style==='archery'&&ranged?2:0],['Силовая атака',power?-5:0]],attack:mod+(proficient?pb:0)+magic+(gear.attack||0)+(v.style==='archery'&&ranged?2:0)-(power?5:0),damage:damageDice+fmt(damageParts.reduce((n,p)=>n+p[1],0)),offDamage:offDice+fmt(offParts.reduce((n,p)=>n+p[1],0)),loading:p.has('loading'),ammoId:v.ammoId||''};}
     function weaponDamageBreakdown(p,melee){const lines=['Базовый урон: '+p.damageDice,rollBreakdown(p.damageParts,p.damage)];if(p.off&&melee&&!p.two)lines.push('Вариант второй руки: '+p.offDice,rollBreakdown(p.offParts,p.offDamage));lines.push('Критические кости и ситуационный урон выбираются при броске. Ресурсы не расходуются.');return lines.join('\n');}
     function gearDestination(item,v,k){
@@ -2777,7 +2824,7 @@
             const controls=el('div','tm-dashboard-controls');
             for(const b of buttons){const proxy=makeProxy(b,null,id);if(b.matches('.tm-spell-share,[data-gear-spell-roll=info]')||/^Описание(?: в чат)?$/.test(b.textContent.trim())){proxy.textContent='↗';proxy.classList.add('tm-simple-share');proxy.title='Описание в чат';proxy.setAttribute('aria-label','Описание в чат');top.append(proxy);}else controls.append(proxy);}
             if(controls.childElementCount)card.append(controls);
-            const damageSource=buttons.find(b=>b.dataset.weaponRoll==='damage');if(damageSource)mountWeaponOptions(card,c,damageSource);
+            const damageSource=buttons.find(b=>b.dataset.weaponRoll==='damage');if(damageSource){mountWeaponTraits(card,c,damageSource);mountWeaponOptions(card,c,damageSource);}
 
             group.grid.append(card);entries.push({card,kind,id,star,group,text:model.text});
         }
@@ -3366,7 +3413,7 @@
             sharedRollActions.set(b,action);b.onclick=action;
         });
     consolidateCombatFeatures(d);
-    if(!['sheet','actions'].includes(d.dataset.mode))for(const b of d.querySelectorAll('[data-weapon-roll=damage]'))mountWeaponOptions(b.closest('.tm-weapon-card'),activeChar,b);
+    if(!['sheet','actions'].includes(d.dataset.mode))for(const b of d.querySelectorAll('[data-weapon-roll=damage]')){mountWeaponTraits(b.closest('.tm-weapon-card'),activeChar,b);mountWeaponOptions(b.closest('.tm-weapon-card'),activeChar,b);}
     mountActionDashboard(d,activeChar);
     separateSheetAndCombat(d,activeChar);
     renderedRoundCharacters.set(d,JSON.stringify(activeChar));
