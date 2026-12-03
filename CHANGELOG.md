@@ -1,3 +1,10 @@
+## v21.9
+
+- Add per-component usage limits by tracked turn, round, short rest or long rest, with formula-based maximum uses.
+- Add item charge and registered resource costs, including formula-based costs.
+- Preview available components without spending resources; confirm costs before damage submission and use existing storage transaction rollback.
+- Reset component usage limits on applicable rests.
+
 ## v21.8
 
 - Add optional numeric and boolean activation conditions to custom weapon damage components.
