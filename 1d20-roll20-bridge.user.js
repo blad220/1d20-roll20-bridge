@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      20.1
-// @description  v20.1: restore sheet checks, dice and situational bonuses; retain combat dashboard
+// @version      20.2
+// @description  v20.2: clickable ability cards and restored sheet rolls
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -134,7 +134,7 @@
     const CSS = `
     #tm-d .tm-visible-hp-meter{display:block;box-sizing:border-box;height:7px;width:100%;min-width:0;margin:5px 0 2px;background:#403036;border-radius:999px;overflow:hidden;border:1px solid #59434c}#tm-d .tm-visible-hp-meter i{display:block;height:100%;background:#22c55e;border-radius:999px}#tm-d .tm-sheet-hp .tm-visible-hp-meter{height:9px;margin-top:7px}
     #tm-d .tm-combat-center .tm-combat-vitals{grid-template-columns:repeat(2,minmax(0,1fr))}#tm-d .tm-combat-vitals>.tm-combat-hp{grid-column:1/-1;text-align:left;padding:10px 12px;gap:5px}#tm-d .tm-hp-number,#tm-d .tm-combat-vitals .tm-hp-number{display:block;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;font-size:30px;font-weight:750;font-variant-numeric:tabular-nums;letter-spacing:-1px;line-height:1.15}#tm-d .tm-combat-hp .tm-visible-hp-meter,#tm-d .tm-sheet-hp .tm-visible-hp-meter{height:12px;margin:5px 0}#tm-d .tm-auto-health-status{display:contents}#tm-d .tm-auto-health-status[hidden]{display:none}#tm-d .tm-sheet-hp .tm-combat-status{margin-top:6px}#tm-d .tm-visible-hp-meter i{transition:width .18s ease,background-color .18s ease}@media(prefers-reduced-motion:reduce){#tm-d .tm-visible-hp-meter i{transition:none}}
-    #tm-d .tm-ability-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;margin:5px 0 8px}#tm-d .tm-ability-score{display:grid;justify-items:center;gap:3px;min-width:0;padding:7px 3px;border:1px solid #594b36;border-radius:7px;background:#302a24;text-align:center;overflow-wrap:anywhere}#tm-d .tm-ability-score b{font-size:22px;line-height:1.2;color:#f5cf83}#tm-d .tm-ability-score small{color:#c4c0b9}#tm-d .tm-sheet-hp{padding:7px;border:1px solid #594b36;border-radius:7px;color:#f3a9bf;margin-bottom:8px}@media(min-width:550px){#tm-d .tm-ability-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+    #tm-d .tm-ability-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;margin:5px 0 8px}#tm-d .tm-ability-score{display:grid;justify-items:center;gap:3px;min-width:0;padding:7px 3px;border:1px solid #594b36;border-radius:7px;background:#302a24;text-align:center;overflow-wrap:anywhere}#tm-d button.tm-ability-score{width:100%;color:inherit;cursor:pointer;font:inherit;transition:border-color .12s,background .12s}#tm-d button.tm-ability-score:hover{border-color:#f5cf83;background:#403529}#tm-d button.tm-ability-score:focus-visible{outline:2px solid #f5cf83;outline-offset:2px}#tm-d .tm-ability-roll-label{color:#f5cf83;font-weight:700}#tm-d .tm-ability-score b{font-size:22px;line-height:1.2;color:#f5cf83}#tm-d .tm-ability-score small{color:#c4c0b9}#tm-d .tm-sheet-hp{padding:7px;border:1px solid #594b36;border-radius:7px;color:#f3a9bf;margin-bottom:8px}@media(min-width:550px){#tm-d .tm-ability-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 
     #tm-d .tm-per-hit label[hidden]{display:none!important}#tm-d .tm-per-hit{min-width:0;margin-top:5px}
     #tm-d .tm-weapon-preview{white-space:pre-wrap;overflow-wrap:anywhere;background:#17171e;color:#ddd6fe;padding:5px;border-radius:5px;margin:5px 0} #tm-d .tm-manual-weapon{min-width:0;border:1px solid #454352;border-radius:6px;padding:5px;overflow-wrap:break-word;font-size:11px}#tm-d .tm-manual-weapon summary{cursor:pointer;color:#c4b5fd}#tm-d .tm-manual-weapon label{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin-top:5px}#tm-d .tm-manual-weapon input:not([type=checkbox]){width:100%;min-width:0;box-sizing:border-box;background:#20212a;color:#eee;border:1px solid #52525b;border-radius:4px;padding:4px} 
@@ -2777,13 +2777,15 @@
         let host=status.querySelector('.tm-auto-health-status');if(!host){host=document.createElement('span');host.className='tm-auto-health-status';status.prepend(host);}
         host.innerHTML=healthStatusMarkup(hp);host.hidden=!host.childElementCount;
     }
-    function characterSummaryMarkup(stats,baseline,hp){
+    function characterSummaryMarkup(stats,baseline,hp,c){
         const labels={...STATS,con:'Телосложение'};
         const cells=Object.entries(labels).map(([k,label])=>{
             const score=stats.scores[k],base=baseline.scores[k],delta=score-base;
-            return '<div class="tm-ability-score'+(delta>0?' tm-stat-up':delta<0?' tm-stat-down':'')+'" title="'+esc('Без модификаторов экипировки и эффектов: '+base+'; итог: '+score+'; модификатор: '+fmt(stats.mods[k]))+'"><span>'+esc(label)+'</span><b>'+score+'</b><small>Мод. '+fmt(stats.mods[k])+'</small></div>';
+            const p=checkProfile(stats,readChecks(c),k,k);
+            const bonus=p.bonus;
+            return '<button type="button" class="tm-ability-score'+(delta>0?' tm-stat-up':delta<0?' tm-stat-down':'')+'" data-ability-check="'+esc(k)+'" title="'+esc('Нажмите для проверки: '+label+'; базовое значение: '+base+'; итог: '+score+'; модификатор: '+fmt(stats.mods[k])+'; бонус проверки: '+fmt(bonus))+'" aria-label="'+esc('Бросок: '+label+', '+fmt(bonus))+'"><span>'+esc(label)+'</span><b>'+score+'</b><small>Мод. '+fmt(stats.mods[k])+'</small><small class="tm-ability-roll-label">🎲 '+fmt(bonus)+'</small></button>';
         }).join('');
-        return '<div class="tm-sec">Характеристики</div><div class="tm-ability-grid">'+cells+'</div><div class="tm-sheet-hp">'+'<b class="tm-hp-number" style="color:'+(healthPresentation(hp)?.tone||'#a1a1aa')+'">'+esc(hp?'HP '+hp.hp+'/'+hp.max:'HP —')+'</b>'+healthMeterMarkup(hp)+'<small>'+esc(hp?(hp.estimated?'Максимум оценочный':''):'Настройте HP в Действиях')+'</small><div class="tm-combat-status">'+healthStatusMarkup(hp)+'</div>'+'</div><div class="tm-sec">Проверки и спасброски · нажмите для броска</div>';
+        return '<div class="tm-sec">Характеристики</div><div class="tm-ability-grid">'+cells+'</div><div class="tm-sheet-hp">'+'<b class="tm-hp-number" style="color:'+(healthPresentation(hp)?.tone||'#a1a1aa')+'">'+esc(hp?'HP '+hp.hp+'/'+hp.max:'HP —')+'</b>'+healthMeterMarkup(hp)+'<small>'+esc(hp?(hp.estimated?'Максимум оценочный':''):'Настройте HP в Действиях')+'</small><div class="tm-combat-status">'+healthStatusMarkup(hp)+'</div>'+'</div><div class="tm-sec">Инициатива и спасброски</div>';
     }
     function separateSheetAndCombat(d,c){
         const sheet=d.dataset.mode==='sheet', actions=d.dataset.mode==='actions';
@@ -2810,7 +2812,9 @@
         if(character){
             const stats=calcStats(c),baseline=calcStats(c,true),hp=readHealth(c);
             const summary=document.createElement('div');summary.className='tm-character-summary';
-            summary.innerHTML=characterSummaryMarkup(stats,baseline,hp);
+            summary.innerHTML=characterSummaryMarkup(stats,baseline,hp,c);
+            for(const b of summary.querySelectorAll('[data-ability-check]')){const k=b.dataset.abilityCheck;b.onclick=()=>rollCheck(c,k,'Проверка: '+STATS[k],k);}
+            for(const b of character.querySelectorAll('button[data-check]'))if(Object.hasOwn(STATS,b.dataset.check))hide(b);
             (character.querySelector('.tm-major-content')||character).prepend(summary);
         }
         for(const id of ['attacks','combat','health'])hide(sec(id));
