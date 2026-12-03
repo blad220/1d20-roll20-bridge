@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      20.9
-// @description  v20.9: roll breakdowns and unarmed tooltips
+// @version      21.0
+// @description  v21.0: character header and streamlined sheet
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -160,7 +160,13 @@
     #tm-d .tm-action-filtered{display:none!important}#tm-d .tm-card-more{display:none}#tm-d.tm-sheet-compact .tm-weapon-card>.tm-card-more,#tm-d .tm-spell-compact .tm-spell>.tm-card-more{display:block;justify-self:end;font-size:10px;padding:3px 6px}#tm-d.tm-sheet-compact .tm-unified-grid>.tm-card-expanded,#tm-d .tm-spell-compact .tm-spell-entry:has(>.tm-card-expanded){grid-column:1/-1}#tm-d.tm-sheet-compact .tm-weapon-card:not(.tm-card-expanded){padding:7px;gap:5px;min-width:0;overflow-wrap:anywhere}#tm-d.tm-sheet-compact .tm-weapon-card:not(.tm-card-expanded)>details,#tm-d.tm-sheet-compact .tm-weapon-card:not(.tm-card-expanded)>.tm-feature-reference,#tm-d.tm-sheet-compact .tm-weapon-card:not(.tm-card-expanded)>.tm-card-secondary{display:none!important}#tm-d.tm-sheet-compact .tm-weapon-card:not(.tm-card-expanded)>.tm-spell-quickfacts .tm-spell-fact{padding:3px 5px;font-size:10px}#tm-d.tm-sheet-compact .tm-weapon-card:not(.tm-card-expanded) .tm-weapon-actions{display:grid;grid-template-columns:1fr;gap:4px}#tm-d.tm-sheet-compact .tm-weapon-card:not(.tm-card-expanded) .tm-rb{white-space:normal;overflow-wrap:anywhere}
     #tm-d .tm-spell-compact .tm-spell.tm-card-expanded>details,#tm-d .tm-spell-compact .tm-spell.tm-card-expanded>.tm-slot-level,#tm-d .tm-spell-compact .tm-spell.tm-card-expanded>.tm-edit-spell,#tm-d .tm-spell-compact .tm-spell.tm-card-expanded>.tm-projectile-panel{display:block!important}#tm-d .tm-spell-compact .tm-spell.tm-card-expanded>.tm-spell-meta{display:grid!important}#tm-d .tm-spell-compact .tm-spell.tm-card-expanded header small{display:block}#tm-d .tm-spell-compact .tm-spell.tm-card-expanded header img{display:block!important}#tm-d .tm-spell-fact b svg{width:12px;height:12px;display:block;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 
-    #tm-p{position:fixed;bottom:16px;right:16px;z-index:99999;display:flex;align-items:center;gap:6px;padding:6px 10px;background:rgba(24,24,27,.95);border:1px solid #3f3f46;border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,.5);font:12px system-ui,sans-serif}
+    #tm-p{color:#f4f4f5!important;color-scheme:dark;position:fixed;bottom:16px;right:16px;z-index:99999;display:flex;align-items:center;gap:6px;padding:6px 10px;background:rgba(24,24,27,.95);border:1px solid #3f3f46;border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,.5);font:12px system-ui,sans-serif}
+    #tm-p .tm-panel-character{color:#f5d99b!important;font-weight:750;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    #tm-d .tm-hero-header{box-sizing:border-box;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px;padding:15px 13px;margin:0 0 10px;border:1px solid #786242;border-radius:11px;background:linear-gradient(135deg,#302820,#201d26);color:#f8ead2!important;color-scheme:dark;box-shadow:inset 0 1px #a58b5940}
+    #tm-d .tm-hero-name{font:750 24px/1.15 system-ui,sans-serif;letter-spacing:-.5px;color:#ffe4ac!important;overflow-wrap:anywhere;margin:3px 0 8px}
+    #tm-d .tm-hero-kicker{font:600 10px system-ui,sans-serif;letter-spacing:1.5px;text-transform:uppercase;color:#baa88d!important}
+    #tm-d .tm-hero-classes{display:flex;flex-wrap:wrap;gap:5px}#tm-d .tm-hero-classes span{color:#e8ddca!important;background:#3c332d;border:1px solid #66533c;border-radius:5px;padding:4px 7px;font-size:12px}
+    #tm-d .tm-hero-level{display:grid;justify-items:center;gap:3px;background:#19171c;border:1px solid #786242;border-radius:9px;padding:8px 12px;min-width:48px}#tm-d .tm-hero-level b{font:800 30px/1 system-ui,sans-serif;color:#f5cf83!important}#tm-d .tm-hero-level small{color:#d1b994!important;font-size:10px}#tm-d .tm-hero-header .tm-hero-pb{color:#c7b89f!important;font-size:11px;margin-top:6px}
     #tm-p button,#tm-add-it,#tm-qgo{padding:5px 8px;color:#fff;border:none;border-radius:6px;font:600 12px system-ui,sans-serif;cursor:pointer}
     #tm-d{position:fixed;bottom:62px;right:16px;z-index:99998;width:370px;max-height:76vh;overflow-y:auto;background:#18181b;color:#f4f4f5;border:1px solid #3f3f46;border-radius:10px;padding:10px;box-shadow:0 8px 24px rgba(0,0,0,.6);font:12px system-ui,sans-serif}
     .tm-rb{padding:5px 7px;background:#27272a;color:#e4e4e7;border:1px solid #3f3f46;border-radius:5px;cursor:pointer;font-size:11px}
@@ -2487,7 +2493,7 @@
     function cardActionType(card){if(card.matches('.tm-unarmed-card'))return 'weapon';if(card.matches('.tm-weapon-card')&&card.querySelector(':scope > .tm-weapon-actions [data-weapon-roll]'))return 'weapon';const fact=card.querySelector(':scope > .tm-spell-quickfacts > .tm-fact-cast');if(!fact)return 'unknown';for(const k of ['action','bonus','reaction','passive','free'])if(fact.classList.contains('tm-fact-'+k))return k;return 'other';}
     function mountUnifiedCards(d){
         const bar=document.createElement('div');bar.className='tm-sheet-viewbar';bar.innerHTML='<label><input type="checkbox" class="tm-global-compact"> Компактный лист</label><label>Активация <select class="tm-action-filter" aria-label="Фильтр по типу активации"><option value="all">Все</option><option value="action">Действие</option><option value="weapon">Атаки оружием</option><option value="bonus">Бонусное</option><option value="reaction">Реакция</option><option value="free">Свободное</option><option value="passive">Пассивно</option><option value="other">Другое время</option><option value="unknown">Не указано</option></select></label>';d.prepend(bar);
-        const compact=bar.querySelector('input'),filter=bar.querySelector('select');compact.checked=sheetCompactPref();filter.value=sheetActionFilter;
+        const compact=bar.querySelector('input'),filter=bar.querySelector('select');compact.checked=d.dataset.mode==='sheet'||sheetCompactPref();filter.value=sheetActionFilter;
         const cards=[...d.querySelectorAll('[data-section=attacks] .tm-weapon-card,[data-section=abilities] .tm-weapon-card,.tm-spell-entry>.tm-spell')].filter(c=>!c.parentElement.closest('.tm-weapon-card'));
         const parents=new Set(cards.filter(c=>c.matches('.tm-weapon-card')).map(c=>c.parentElement));
         for(const parent of parents){let grid=null;for(const child of [...parent.children]){if(!cards.includes(child)){grid=null;continue;}if(!grid){grid=document.createElement('div');grid.className='tm-unified-grid';parent.insertBefore(grid,child);}grid.append(child);}}
@@ -2925,9 +2931,17 @@
         }).join('');
         return '<div class="tm-sec">Характеристики</div><div class="tm-ability-grid">'+cells+'</div><div class="tm-sheet-hp">'+'<b class="tm-hp-number" style="color:'+(healthPresentation(hp)?.tone||'#a1a1aa')+'">'+esc(hp?'HP '+hp.hp+'/'+hp.max:'HP —')+'</b>'+healthMeterMarkup(hp)+'<small>'+esc(hp?(hp.estimated?'Максимум оценочный':''):'Настройте HP в Действиях')+'</small><div class="tm-combat-status">'+healthStatusMarkup(hp)+'</div>'+'</div><div class="tm-sec">Инициатива и спасброски</div>';
     }
+    function mountHeroHeader(d,c){
+        const stats=calcStats(c),header=document.createElement('header');header.className='tm-hero-header';
+        const names={rogue:'Плут',fighter:'Воин',monk:'Монах',ranger:'Следопыт',wizard:'Волшебник',sorcerer:'Чародей',warlock:'Колдун',cleric:'Жрец',druid:'Друид',bard:'Бард',paladin:'Паладин',barbarian:'Варвар',artificer:'Изобретатель'};
+        const chips=stats.classes.map(cl=>'<span>'+esc(cl.label?.replace(/\s+\d+$/,'')||names[cl.key]||cl.key)+' · '+cl.lvl+' ур.</span>').join('');
+        header.innerHTML='<div><div class="tm-hero-kicker">Персонаж</div><div class="tm-hero-name">'+esc(c.charName||'Герой')+'</div><div class="tm-hero-classes">'+(chips||'<span>'+esc(c.className||'Класс не указан')+'</span>')+'</div><div class="tm-hero-pb">Бонус мастерства '+fmt(stats.pb)+'</div></div><div class="tm-hero-level"><small>УРОВЕНЬ</small><b>'+esc(stats.lvl)+'</b></div>';
+        d.prepend(header);
+    }
     function separateSheetAndCombat(d,c){
         const sheet=d.dataset.mode==='sheet', actions=d.dataset.mode==='actions';
         if(!sheet&&!actions)return;
+        mountHeroHeader(d,c);
         const sec=id=>d.querySelector('[data-section="'+id+'"]');
         const hide=n=>{if(n)n.style.setProperty('display','none','important');};
         const combatRolls=[...d.querySelectorAll('[data-section=character] button[data-t][data-f],[data-section=character] button[data-ct],[data-section=skills] button[data-check]')];
@@ -2961,14 +2975,7 @@
         for(const b of d.querySelectorAll('[data-section=magic] .tm-slot-cell,[data-section=magic] .tm-slot-cell-action')){b.disabled=true;b.tabIndex=-1;}
         // Keep the bound source buttons interactive in the social sheet.
         hide(d.querySelector('#tm-critical')?.closest('label'));
-        const diceSection=sec('dice');
-        if(diceSection){
-            for(const b of diceSection.querySelectorAll('button[data-ce]'))hide(b);
-            const dieButton=diceSection.querySelector('button[data-ce]');if(dieButton)hide(dieButton.parentElement);
-            hide(diceSection.querySelector('#tm-qin')?.parentElement);
-            const heading=diceSection.querySelector('.tm-section-toggle span:last-child');if(heading)heading.textContent='🎯 Настройки проверок';
-            const hint=diceSection.querySelector('.tm-major-content > small');if(hint)hint.textContent='Режим и бонус применяются к проверкам персонажа.';
-        }
+        hide(sec('dice'));
         const cardSources=d.querySelectorAll('[data-section=abilities] .tm-weapon-card,[data-section=magic] .tm-spell-entry>.tm-spell');
         for(const src of cardSources){
             const spell=src.matches('.tm-spell');
@@ -2980,8 +2987,9 @@
             }
             for(const n of src.querySelectorAll('.tm-weapon-actions,.tm-manual-weapon,.tm-legacy-feature-controls,.tm-legacy-feature-option'))hide(n);
         }
-        hide(d.querySelector('.tm-sheet-viewbar .tm-action-filter')?.closest('label'));
-        const note=document.createElement('div');note.className='tm-sheet-mode-note';note.textContent='Лист: общение, исследование и проверки персонажа. Свободные кубики — в «Бросках», боевые действия — в «Действиях».';d.prepend(note);
+        hide(d.querySelector('.tm-sheet-viewbar'));
+        const list=d.querySelector('.tm-section-list');if(character&&list&&character.parentElement===list)list.prepend(character);
+        const duplicate=character?.querySelector('.tm-major-content > .tm-sec:not(.tm-character-summary .tm-sec)');if(duplicate&&duplicate.textContent.trim().startsWith('⚡'))hide(duplicate);
     }
     function renderDrawer() {
         clearTimeout(spellRefreshTimer);spellRefreshTimer=0;spellRefreshPending=false;
@@ -3589,7 +3597,7 @@ if (!force && p && sameStorageSnapshot(lastStorageSnapshot,snapshot)) return;
 let {activeChar}=getState();
 lastStorageSnapshot=snapshot;
 if (!p) p = Object.assign(document.body.appendChild(document.createElement('div')), { id: 'tm-p' });
-p.textContent = '👤 ' + (activeChar?.charName || 'Нет героя') + ' '; 
+p.replaceChildren();const panelName=document.createElement('span');panelName.className='tm-panel-character';panelName.textContent='👤 '+(activeChar?.charName||'Нет героя');panelName.title=activeChar?.charName||'Нет героя';p.append(panelName); 
 [['🎲 Броски','#059669',()=>toggleDrawerMode('rolls'),'rolls'],['📖 Лист','#4f46e5',()=>toggleDrawerMode('sheet'),'sheet'],['⚔ Действия','#be185d',()=>toggleDrawerMode('actions'),'actions'],
 ['📝 Редактировать','#b45309',editOriginal], ['📋 Копия','#2563eb',duplicateCurrent], ['🗑️','#dc2626',deleteCurrent]].forEach(([t, bg, fn, mode]) => {
 const b = Object.assign(document.createElement('button'), { textContent: t, onclick: fn }); b.style.background = bg; if(mode)b.dataset.drawerMode=mode;p.appendChild(b);
