@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      20.3
-// @description  v20.3: streamlined sheet; free dice remain in Rolls
+// @version      20.4
+// @description  v20.4: always available unarmed strike in combat
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -2370,7 +2370,7 @@
     function spellDetailKey(e){const card=e.closest('.tm-spell');return [card?.closest('.tm-major-section')?.dataset.section,card?.querySelector('[data-slug]')?.dataset.slug||card?.dataset.gearSpellKey,e.classList.contains('tm-spell-description')?'description':'other',e.classList.contains('tm-spell-description')?'':e.querySelector('summary')?.textContent].join('|');}
     let sheetActionFilter='all';
     function sheetCompactPref(){try{return localStorage.getItem('tm_sheet_compact_v1')!=='0';}catch(_){return false;}}
-    function cardActionType(card){if(card.matches('.tm-weapon-card')&&card.querySelector(':scope > .tm-weapon-actions [data-weapon-roll]'))return 'weapon';const fact=card.querySelector(':scope > .tm-spell-quickfacts > .tm-fact-cast');if(!fact)return 'unknown';for(const k of ['action','bonus','reaction','passive','free'])if(fact.classList.contains('tm-fact-'+k))return k;return 'other';}
+    function cardActionType(card){if(card.matches('.tm-unarmed-card'))return 'weapon';if(card.matches('.tm-weapon-card')&&card.querySelector(':scope > .tm-weapon-actions [data-weapon-roll]'))return 'weapon';const fact=card.querySelector(':scope > .tm-spell-quickfacts > .tm-fact-cast');if(!fact)return 'unknown';for(const k of ['action','bonus','reaction','passive','free'])if(fact.classList.contains('tm-fact-'+k))return k;return 'other';}
     function mountUnifiedCards(d){
         const bar=document.createElement('div');bar.className='tm-sheet-viewbar';bar.innerHTML='<label><input type="checkbox" class="tm-global-compact"> Компактный лист</label><label>Активация <select class="tm-action-filter" aria-label="Фильтр по типу активации"><option value="all">Все</option><option value="action">Действие</option><option value="weapon">Атаки оружием</option><option value="bonus">Бонусное</option><option value="reaction">Реакция</option><option value="free">Свободное</option><option value="passive">Пассивно</option><option value="other">Другое время</option><option value="unknown">Не указано</option></select></label>';d.prepend(bar);
         const compact=bar.querySelector('input'),filter=bar.querySelector('select');compact.checked=sheetCompactPref();filter.value=sheetActionFilter;
@@ -2638,6 +2638,13 @@
         const formulas=[];for(let i=1;i<=count;i++){const f=safeRollFormula(damageForAttack(base+(i===sneakIndex?'+'+sneak:''),modifiers,i)),rolled=crits.has(i)?doubleDamageDice(f):f;if(!rolled)return {error:'Некорректная формула урона.'};formulas.push(rolled);}return {formulas,crits};
     }
     // Pure weapon action data: no dependency on button labels or DOM.
+    function unarmedProfile(c,stats,monkMode=false){
+        const monk=stats.classes.find(cl=>cl.key==='monk');
+        const useMonk=!!monk&&monkMode;
+        const mod=useMonk?Math.max(stats.mods.str,stats.mods.dex):stats.mods.str;
+        const die=useMonk?(rules2024(c)?(monk.lvl>=17?12:monk.lvl>=11?10:monk.lvl>=5?8:6):(monk.lvl>=17?10:monk.lvl>=11?8:monk.lvl>=5?6:4)):0;
+        return {attack:mod+stats.pb,damage:die?'1d'+die+fmt(mod):String(Math.max(0,1+mod)),die,mod};
+    }
     function weaponActionData(w,e,stats){
         const profile=weaponProfile(w,e,stats.mods,stats.pb),kind=w.data.wt==='R'?'ranged':'melee';
         const rogue=stats.classes.find(cl=>cl.key==='rogue');
@@ -2957,9 +2964,16 @@
         const rogueCls = classes.find(cl => cl.key === 'rogue');
         const fighterCls = classes.find(cl => cl.key === 'fighter');
         const attackCount = extraAttackCount(classes);
-        if (wpns.length || rogueCls || fighterCls) {
+        {
             h += '<div style="display:flex;flex-direction:column;gap:4px">';
-            if(wpns.length) h += '<label style="font-size:11px">Атак оружием: <select id="tm-attack-count" style="background:#27272a;color:#fff">'+Array.from({length:4},(_,i)=>'<option value="'+(i+1)+'">'+(i+1)+'</option>').join('')+'</select> (Extra Attack: '+attackCount+'; вручную для подклассов)</label>';
+            h += '<label style="font-size:11px">Количество атак: <select id="tm-attack-count" style="background:#27272a;color:#fff">'+Array.from({length:4},(_,i)=>'<option value="'+(i+1)+'">'+(i+1)+'</option>').join('')+'</select> (Extra Attack: '+attackCount+'; вручную для подклассов)</label>';
+            const unarmedCard=(monkMode)=>{
+                const p=unarmedProfile(activeChar,{mods,pb,classes},monkMode),label=monkMode?'Безоружный удар · боевые искусства':'Безоружный удар',attrs=' data-unarmed-mode="'+(monkMode?'monk':'basic')+'"';
+                const attack=spellAttackFormula(activeChar,p.attack,rollMode,'melee').formula;
+                return '<article class="tm-weapon-card tm-unarmed-card"><strong title="'+esc(monkMode?'Используйте только при выполнении условий боевых искусств монаха.':'Доступно любому персонажу. Оружие не требуется.')+'">✊ '+label+'</strong>'+spellQuickFacts({castTime:'Атака в составе действия или иной способности'})+'<div class="tm-weapon-actions"><button type="button" class="tm-rb"'+attrs+' data-unarmed-roll="attack">🎯 Попадание · '+esc(attack)+'</button><button type="button" class="tm-rb"'+attrs+' data-unarmed-roll="damage">🎲 Урон · '+esc(p.damage)+'</button></div></article>';
+            };
+            h+=unarmedCard(false);
+            if(classes.some(cl=>cl.key==='monk'))h+=unarmedCard(true);
             wpns.forEach(w => {
                 const {profile,kind,sneak}=weaponActionData(w,eq,{mods,pb,classes});
                 const dmg=profile.damage;
@@ -3211,6 +3225,7 @@
         const attackSelect = document.getElementById('tm-attack-count');
         if(attackSelect) attackSelect.value=previousWeaponCount||String(attackCount);
         const updateWeaponLabels=()=>{const count=Number(attackSelect?.value||1),crit=!!d.querySelector('#tm-critical')?.checked;
+            for(const b of d.querySelectorAll('[data-unarmed-roll]')){const p=unarmedProfile(activeChar,{mods,pb,classes},b.dataset.unarmedMode==='monk'),attack=b.dataset.unarmedRoll==='attack',f=attack?spellAttackFormula(activeChar,p.attack,modeSelect?.value||rollMode,'melee').formula:crit&&p.die?doubleDamageDice(p.damage):p.damage;b.textContent=(attack?'🎯 Попадание · ':'🎲 Урон · ')+(count>1?count+' × ('+f+')':f);}
             for(const b of d.querySelectorAll('[data-weapon-roll]')){
                 const isAttack=b.dataset.weaponRoll==='attack';
                 const f=isAttack?spellAttackFormula(activeChar,Number(b.dataset.f),modeSelect?.value||rollMode,b.dataset.kind,b.dataset.eqid).formula:(crit?doubleDamageDice(b.dataset.wd):b.dataset.wd);
@@ -3271,6 +3286,24 @@
             }
             if (b.dataset.ct) {  let f = safeRollFormula(b.dataset.ce); if(f&&String(b.dataset.ct).startsWith('Спасбросок от смерти')) return sendRoll('Спасбросок: от смерти','',' {{Сл=10}}'); if (!f) return alert('Некорректная формула броска.'); const criticalDice = b.dataset.critDice === '1' && !!document.getElementById('tm-critical')?.checked; if (criticalDice) f = doubleDamageDice(f); const label = safeRollText(b.dataset.ct) + (criticalDice ? ' (крит.)' : ''); return pushRoll('&{template:default} {{name=' + safeRollText(activeChar.charName||'Герой') + ': ' + label + '}} {{Результат=[[' + f + ']]}}', label + ' (' + f + ')'); }
             if (b.dataset.use) return pushRoll('&{template:default} {{name=' + safeRollText(activeChar.charName||'Герой') + '}} {{Эффект=' + safeRollText(b.dataset.use) + '}}', b.dataset.use);
+            if(b.dataset.unarmedRoll){
+                const monkMode=b.dataset.unarmedMode==='monk';
+                const p=unarmedProfile(activeChar,calcStats(activeChar),monkMode);
+                const count=Math.max(1,Math.min(4,Math.floor(Number(document.getElementById('tm-attack-count')?.value)||1)));
+                const label=monkMode?'Безоружный удар · боевые искусства':'Безоружный удар';
+                if(monkMode&&!confirm('Условия боевых искусств монаха выполнены?'))return;
+                const attack=b.dataset.unarmedRoll==='attack';
+                const run=()=>{
+                    const critical=!attack&&!!document.getElementById('tm-critical')?.checked&&p.die>0;
+                    const formula=attack?spellAttackFormula(activeChar,p.attack,document.getElementById('tm-roll-mode')?.value||rollMode,'melee').formula:critical?doubleDamageDice(p.damage):p.damage;
+                    const phase=attack?'attack':'damage',field=attack?'Атака':'Урон',title=label+' · '+(attack?'попадание':'урон')+(critical?' (крит.)':'');
+                    let cmd='&{template:default} {{name='+safeRollText(activeChar.charName||'Герой')+': '+title+'}}';
+                    for(let i=1;i<=count;i++)cmd+=' {{'+field+(count>1?' '+i:'')+'=[['+formula+']]}}';
+                    const old=journalContext;journalContext={name:title,groupName:label,groupKey:'unarmed:'+b.dataset.unarmedMode,phase};
+                    try{return pushRoll(cmd,title,phase);}finally{journalContext=old;}
+                };
+                return attack?withCombatAction(activeChar,'weapon',run):run();
+            }
             if (b.dataset.weaponRoll) {
                 const action=resolveWeaponAction(activeChar,b.dataset.eqid,{mods,pb,classes});
                 if(!action)return alert('Оружие недоступно.');
