@@ -1,3 +1,10 @@
+## v22.1
+
+- Add timed mechanical effects to universal abilities, using existing equipment modifier calculations.
+- Support numerical bonuses, advanced modifier operations, stacking groups, skill and save advantage/disadvantage.
+- Store active effects in the existing effect tracker, expire universal effects on forward round changes, and confirm replacement of existing concentration.
+- Include active effects in calculation cache dependencies.
+
 ## v22.0
 
 - Add a shared configurable ability editor for catalog features and inventory abilities.
