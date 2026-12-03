@@ -1,3 +1,10 @@
+## v22.3
+
+- Replace universal ability gameplay restrictions with advisory warnings for unmet conditions, usage limits, unavailable actions, insufficient resources and parameter ranges.
+- Add an application dialog with independently selectable, unchecked-by-default state changes; allow sending rolls without changing character state.
+- Make concentration replacement explicit through the optional self-effect activation choice.
+- Keep technical formula validation and nonnegative resource accounting. Existing automatic effect expiration and legacy ability paths are unchanged.
+
 ## v22.2
 
 - Add an optional integer parameter requested once per universal ability activation, with formula-driven minimum, maximum and default.
