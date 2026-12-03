@@ -1,3 +1,10 @@
+## v22.2
+
+- Add an optional integer parameter requested once per universal ability activation, with formula-driven minimum, maximum and default.
+- Expose `$input.amount` in ability formulas and editor hints using the configured default as a preview.
+- Reject invalid values and cancel before spending resources; include the selected amount in roll calculation details.
+- Healing and temporary HP rolls still require manual application.
+
 ## v22.1
 
 - Add timed mechanical effects to universal abilities, using existing equipment modifier calculations.
