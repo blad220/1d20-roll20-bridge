@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      22.2
-// @description  v22.2: runtime ability parameters and dynamic resource costs
+// @version      22.3
+// @description  v22.3: player-controlled ability application
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -2631,16 +2631,28 @@
         form.onsubmit=ev=>{ev.preventDefault();const next=Object.fromEntries(Object.entries(fields).map(([k,n])=>[k,n.value.trim()]));for(const k of ['attack','damage','heal','temp','dc','condition','maxUses','cost','effectRounds'])if(next[k]&&!validFormula(next[k]))return alert('Некорректная формула: '+k);if(next.inputLabel){for(const k of ['inputMin','inputMax','inputDefault'])if(!next[k]||!validFormula(next[k])||/\$\{?input\.amount\b/i.test(next[k]))return alert('Некорректная граница параметра: '+k);}else if(['attack','damage','heal','temp','dc','condition','maxUses','cost','effectRounds'].some(k=>/\$\{?input\.amount\b/i.test(next[k])))return alert('Укажите название запрашиваемого параметра');if(next.limit!=='none'&&!next.maxUses||next.costSource&&!next.cost)return alert('Укажите лимит или стоимость');if(!parseConditionalMods(next.effectMods)||!parseAdvancedMods(next.effectAdvanced))return alert('Некорректные модификаторы эффекта');const skills=new Set(SKILLS.map(x=>x[0])),stats=new Set(Object.keys(STATS));for(const [k,allowed] of [['effectSkillAdv',skills],['effectSkillDis',skills],['effectSaveAdv',stats],['effectSaveDis',stats]])if(next[k].split(',').map(x=>x.trim()).filter(Boolean).some(x=>!allowed.has(x)))return alert('Неизвестный навык или характеристика: '+k);const all=readUniversalAbilities(c);all[id]=next;try{localStorage.setItem(universalAbilityKey(c),JSON.stringify(all));dialog.close();renderDrawer();}catch(e){alert(e.message);}};
         dialog.addEventListener('close',()=>dialog.remove());document.body.append(dialog);dialog.showModal();
     }
+    function chooseUniversalApplication(name,warnings,choices,onSend){
+        const d=document.createElement('dialog'),form=document.createElement('form');
+        d.style.cssText='width:min(480px,92vw);max-height:85vh;overflow:auto;background:#24232d;color:#eee;border:1px solid #76678d;border-radius:10px;padding:16px;font:14px system-ui';
+        form.style.cssText='display:grid;gap:12px';d.append(form);
+        const el=(tag,t)=>{const n=document.createElement(tag);if(t!==undefined)n.textContent=t;return n;};
+        form.append(el('h3',name),el('div','Выберите изменения персонажа. Без отметок отправляется только бросок или описание.'));
+        if(warnings.length){const w=el('div');w.style.color='#f6c86c';w.append(el('strong','Предупреждения (не запреты)'));for(const warning of warnings)w.append(el('p',warning));form.append(w);}
+        const controls=choices.map(choice=>{const label=el('label'),check=el('input');check.type='checkbox';label.append(check,document.createTextNode(' '+choice.label));form.append(label);return {choice,check};});
+        const send=el('button','Отправить'),cancel=el('button','Отмена');send.type='submit';cancel.type='button';cancel.onclick=()=>d.close();form.append(send,cancel);
+        form.onsubmit=e=>{e.preventDefault();const selected=controls.filter(x=>x.check.checked).map(x=>x.choice);d.close();try{onSend(selected);}catch(err){alert(err.message);}};
+        d.addEventListener('close',()=>d.remove());document.body.append(d);d.showModal();
+    }
     function applyUniversalAbility(c,id,name,itemId='',abilityIndex=null){
         try{
             const a=readUniversalAbilities(c)[id];if(!a)return;
-            const vars=formulaVariables(c,itemId,abilityIndex),entries=[],expenses=[],details=[];
-            if(a.inputLabel?.trim()){const b=abilityInputBounds(a,vars),raw=prompt(a.inputLabel+' ('+b.min+'–'+b.max+')',String(b.value));if(raw===null)return;if(!/^\d+$/.test(raw.trim())||Number(raw)<b.min||Number(raw)>b.max)return alert('Введите целое число от '+b.min+' до '+b.max);vars['input.amount']={value:Number(raw),label:a.inputLabel};details.push(a.inputLabel+': '+Number(raw));}
-            if(a.condition){const f=compileFormula(a.condition,vars);if(!Number.isFinite(Number(f))||!Number(f))return alert('Условие применения не выполнено.');}
+            const vars=formulaVariables(c,itemId,abilityIndex),entries=[],expenses=[],details=[],warnings=[],choices=[];
+            if(a.inputLabel?.trim()){const b=abilityInputBounds(a,vars),raw=prompt(a.inputLabel+' ('+b.min+'–'+b.max+')',String(b.value));if(raw===null)return;if(!/^\d+$/.test(raw.trim())||Number(raw)>999)return alert('Введите целое число от 0 до 999');if(Number(raw)<b.min||Number(raw)>b.max)warnings.push('Параметр вне рекомендуемого диапазона '+b.min+'–'+b.max);vars['input.amount']={value:Number(raw),label:a.inputLabel};details.push(a.inputLabel+': '+Number(raw));}
+            if(a.condition){const f=compileFormula(a.condition,vars);if(!Number.isFinite(Number(f)))throw Error('Условие должно быть числовым');if(!Number(f))warnings.push('Условие применения не выполнено');}
             const usage=readComponentUsage(c),key=JSON.stringify(['ability',id]),period=componentPeriod(c,a.limit),used=usage.find(x=>x.key===key&&x.limit===a.limit&&x.period===period)?.used||0;
-            if(a.limit!=='none'){const max=componentNumber(a.maxUses,vars,'Лимит');if(used>=max)return alert('Лимит исчерпан');entries.push([componentUsageKey(c),[...usage.filter(x=>x.key!==key||x.period!==period||x.limit!==a.limit),{key,period,limit:a.limit,used:used+1}]]);expenses.push('Применения: '+(used+1)+'/'+max);}
-            if(a.costSource){const cost=componentNumber(a.cost,vars,'Стоимость');if(a.costSource==='item'){const gear=readEquipment(c),v=gear.config[itemId];if(!v||v.charges<cost)return alert('Недостаточно зарядов');v.charges-=cost;entries.push([equipmentKey(c),gear]);expenses.push('Заряды: '+cost);}else{const resources=readResources(c),r=resources.find(x=>'resource:'+x.id===a.costSource);if(!r||r.max-r.used<cost)return alert('Недостаточно ресурса');r.used+=cost;entries.push([resourceKey(c),resources]);expenses.push(r.name+': '+cost);}}
-            if(a.activation!=='none'){const t=readTurn(c);if(conditionFacts(readConditions(c),readHealth(c)).blocked||t[a.activation])return alert('Действие недоступно');entries.push([turnKey(c),{...t,[a.activation]:true}]);expenses.push(ACTION_LABELS[a.activation]||a.activation);}
+            if(a.limit!=='none'){const max=componentNumber(a.maxUses,vars,'Лимит');if(used>=max)warnings.push('Лимит исчерпан: '+used+'/'+max);choices.push({label:'Отметить применение ('+(used+1)+'/'+max+')',entry:[componentUsageKey(c),[...usage.filter(x=>x.key!==key||x.period!==period||x.limit!==a.limit),{key,period,limit:a.limit,used:used+1}]]});}
+            if(a.costSource){const cost=componentNumber(a.cost,vars,'Стоимость');if(a.costSource==='item'){const gear=readEquipment(c),v=gear.config[itemId];if(!v||v.charges<cost)warnings.push('Недостаточно зарядов; запрошено '+cost+', доступно '+(v?.charges??0));else{v.charges-=cost;choices.push({label:'Потратить заряды: '+cost,entry:[equipmentKey(c),gear]});}}else{const resources=readResources(c),r=resources.find(x=>'resource:'+x.id===a.costSource);if(!r||r.max-r.used<cost)warnings.push('Недостаточно ресурса; запрошено '+cost+', доступно '+(r?r.max-r.used:0));else{r.used+=cost;choices.push({label:'Потратить '+r.name+': '+cost,entry:[resourceKey(c),resources]});}}}
+            if(a.activation!=='none'){const t=readTurn(c);if(conditionFacts(readConditions(c),readHealth(c)).blocked||t[a.activation])warnings.push('Действие недоступно по текущему состоянию');if(!t[a.activation])choices.push({label:'Отметить действие: '+(ACTION_LABELS[a.activation]||a.activation),entry:[turnKey(c),{...t,[a.activation]:true}]});}
             let cmd='&{template:default} {{name='+chatSpellText(name,120)+'}}';
             for(const [k,label] of [['attack','Попадание'],['damage','Урон'+(DAMAGE_TYPES[a.damageType]?' · '+DAMAGE_TYPES[a.damageType]:'')],['heal','Лечение'],['temp','Временные HP']])if(a[k]){const f=compileFormula(a[k],vars);cmd+=' {{'+label+'=[['+f+']]}}';details.push(a[k]+' → '+f);}
             if(a.save||a.dc){const dc=a.dc?componentNumber(a.dc,vars,'Сложность'):null;cmd+=spellChatField('Спасбросок',[STATS[a.save],dc===null?'':'Сл '+dc].filter(Boolean).join(' · '));}
@@ -2650,15 +2662,18 @@
                 const list=k=>String(a[k]||'').split(',').map(x=>x.trim()).filter(Boolean);
                 const universal=normalizeUniversalEffect({name,effect:{mods,advancedMods,stackGroup:a.effectStack,skillAdv:list('effectSkillAdv'),skillDis:list('effectSkillDis'),saveAdv:list('effectSaveAdv'),saveDis:list('effectSaveDis')}});
                 const state=readEffects(c),effectId='universal:'+id,concentration=a.concentration==='yes';
-                if(concentration&&state.effects.some(x=>x.concentration&&x.id!==effectId)&&!confirm('Завершить предыдущую концентрацию и начать новую?'))return;
-                entries.push([effectKey(c),{...state,effects:[...state.effects.filter(x=>x.id!==effectId&&(!concentration||!x.concentration)),{id:effectId,left:rounds,startRound:state.round,concentration,universal}]}]);
-                cmd+=spellChatField('Механический эффект',rounds+' раундов · '+[conditionalModsText(mods),advancedModsText(advancedMods)].filter(Boolean).join(' · '));expenses.push('Активировать эффект на '+rounds+' р.');
+                const replaces=concentration&&state.effects.some(x=>x.concentration&&x.id!==effectId);if(replaces)warnings.push('Уже есть концентрация; активация эффекта заменит её');
+                choices.push({label:'Активировать эффект на себя: '+rounds+' р.'+(replaces?' (завершить прежнюю концентрацию)':''),entry:[effectKey(c),{...state,effects:[...state.effects.filter(x=>x.id!==effectId&&(!concentration||!x.concentration)),{id:effectId,left:rounds,startRound:state.round,concentration,universal}]}]});
+                cmd+=spellChatField('Механический эффект',rounds+' раундов · '+[conditionalModsText(mods),advancedModsText(advancedMods)].filter(Boolean).join(' · '));
             }
-            if(a.duration)cmd+=spellChatField('Длительность',a.duration);if(a.concentration==='yes')cmd+=spellChatField('Концентрация',rounds?'Да — активный эффект':'Да — отслеживается вручную');if(a.description)cmd+=spellChatField('Описание',a.description,1400);
-            if(details.length)cmd+=spellChatField('Расчёт',details.join(' · '),700);if(expenses.length)cmd+=spellChatField('Расход',expenses.join(' · '),400);
-            if(!confirm('Применить '+name+'?'+(expenses.length?'\n'+expenses.join('\n'):'')))return;
+            if(a.duration)cmd+=spellChatField('Длительность',a.duration);if(a.concentration==='yes')cmd+=spellChatField('Концентрация',rounds?'Да — эффект доступен для активации':'Да — отслеживается вручную');if(a.description)cmd+=spellChatField('Описание',a.description,1400);
+            if(details.length)cmd+=spellChatField('Расчёт',details.join(' · '),700);
+            chooseUniversalApplication(name,warnings,choices,selected=>{
+            for(const choice of selected){entries.push(choice.entry);expenses.push(choice.label);}
+            if(expenses.length)cmd+=spellChatField('Отмечено игроком',expenses.join(' · '),400);
             const prior=combatTransaction,old=journalContext,tx={entries,sent:false};combatTransaction=tx;journalContext={name,groupName:name,groupKey:'universal:'+id,record:true,phase:'ability'};
             try{pushRoll(cmd,name,'feature',{itemId,abilityIndex});}finally{combatTransaction=prior;journalContext=old;if(tx.sent)renderDrawer();}
+            });
         }catch(e){alert(e.message);}
     }
     function mountCatalogFeatures(host,c){
