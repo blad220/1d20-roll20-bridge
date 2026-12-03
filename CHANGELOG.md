@@ -1,3 +1,10 @@
+## v22.0
+
+- Add a shared configurable ability editor for catalog features and inventory abilities.
+- Support attack, typed damage, healing, temporary HP and saving throw DC formulas, conditions, activation, usage limits and resource costs.
+- Apply configured abilities through an explicit confirmation and existing storage transaction mechanism.
+- Retain legacy individual roll controls; duration and concentration are informational and HP results require manual application.
+
 ## v21.9
 
 - Add per-component usage limits by tracked turn, round, short rest or long rest, with formula-based maximum uses.
