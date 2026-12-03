@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      21.0
-// @description  v21.0: character header and streamlined sheet
+// @version      21.1
+// @description  v21.1: complete feature descriptions, reject title-only text
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -1320,7 +1320,7 @@
         cmd+=spellChatField('Действие',ACTION_LABELS[f.action]||'Пассивное');
         if(f.resource)cmd+=spellChatField('Ресурс',f.resource+(applied?' · '+cost:''));
         if(heal)cmd+=spellChatField('Лечение',heal+' HP (расчёт до ограничения максимума)');
-        cmd+=' {{Подробнее='+chatButton('Описание',chatSpellText(f.name+' — '+f.note,480).replace(/[()]/g,''))+'}}';
+        if(usableReferenceText(f.note,f.name))cmd+=spellChatField('Описание',usableReferenceText(f.note,f.name),2000);
         return cmd;
     }
 
@@ -1372,9 +1372,14 @@
         return clean.length>limit?clean.slice(0,Math.max(0,limit-1))+'…':clean;
     }
     function spellChatField(label,value,limit=500){return value===null||value===undefined||value===''?'':' {{'+label+'='+chatSpellText(value,limit)+'}}';}
+    function usableReferenceText(value,name=''){
+        const text=String(value||'').trim().replace(/^\s*\([^()\n]+\)\s*(?:\n|$)/,'').trim();
+        if(!text||text.toLowerCase()===String(name||'').trim().toLowerCase()||/^\([^()]+\)$/.test(text))return '';
+        return text;
+    }
     function sendReferenceDescription(name,description,scaling='',kind='feature'){
         const title=chatSpellText(name,150);
-        const body=chatSpellText(description,10000),higher=chatSpellText(scaling,10000);
+        const body=chatSpellText(usableReferenceText(description,name),10000),higher=chatSpellText(usableReferenceText(scaling),10000);
         if(!body&&!higher){alert('Описание недоступно. Сообщение не отправлено.');return;}
         let cmd='&{template:default} {{name='+title+'}}';
         const extra=higher?spellChatField('На высших уровнях',higher,650):'';
@@ -2257,15 +2262,30 @@
     function featureSectionText(html,name){
         const doc=new DOMParser().parseFromString(html,'text/html');
         const root=doc.querySelector('main.detail');if(!root)return '';
-        const norm=featureNormalize(name);
-        const matches=[...root.querySelectorAll('h2,h3,h4,h5,.dnd-entry-title,.block-label')].filter(n=>featureNormalize(n.textContent)===norm);
+        const norm=featureNormalize(name), headings='h2,h3,h4,h5,h6,.dnd-entry-title,.block-label';
+        const headingName=n=>featureNormalize(n.textContent).replace(/\s*\([^()]+\)\s*$/,'').replace(/^(?:\d+\s*(?:рівень|уровень|level)\s*[:.—-]?\s*)/i,'').trim();
+        const matches=[...root.querySelectorAll(headings)].filter(n=>headingName(n)===norm||featureNormalize(n.textContent)===norm).filter(n=>![...n.querySelectorAll(headings)].some(x=>headingName(x)===norm));
         if(matches.length!==1)return '';
         const h=matches[0], block=h.closest('.dnd-entry-block');
         const chunks=[];
-        if(block){for(const child of block.children)if(child!==h)chunks.push(child.cloneNode(true));}
-        else if(h.classList.contains('block-label')){const body=h.parentElement.querySelector('.block-body');if(body)chunks.push(body.cloneNode(true));}
-        else {for(let n=h.nextElementSibling;n&&!n.matches('h2,h3,h4,h5,.dnd-entry-title,.block-label');n=n.nextElementSibling)chunks.push(n.cloneNode(true));}
-        return chunks.map(n=>{n.querySelectorAll('script,style,button,svg').forEach(x=>x.remove());n.querySelectorAll('p,li,br').forEach(x=>x.append(doc.createTextNode('\n')));return n.textContent.trim();}).filter(Boolean).join('\n\n').slice(0,10000);
+        const collect=n=>{if(n&&!n.matches('script,style,button,svg'))chunks.push(n.cloneNode(true));};
+        if(h.classList.contains('block-label'))collect(h.parentElement.querySelector('.block-body'));
+        else {
+            let cursor=h;
+            while(cursor&&cursor!==root){
+                let boundary=false;
+                for(let n=cursor.nextElementSibling;n;n=n.nextElementSibling){
+                    if(n.matches(headings+'.dnd-entry-title')||n.matches(headings)||n.matches('.dnd-entry-block,section.block')||n.querySelector('.dnd-entry-title,h2,h3,h4,h5,h6')){boundary=true;break;}
+                    collect(n);
+                }
+                if(boundary||cursor===block)break;
+                const parent=cursor.parentElement;
+                if(!parent||parent===root||parent.matches('section.block'))break;
+                cursor=parent;
+            }
+        }
+        const text=chunks.map(n=>{n.querySelectorAll('script,style,button,svg').forEach(x=>x.remove());n.querySelectorAll('p,li,br').forEach(x=>x.append(doc.createTextNode('\n')));return n.textContent.trim();}).filter(Boolean).join('\n\n');
+        return usableReferenceText(text,name).slice(0,10000);
     }
     async function fetchFeaturePage(g){
         const type=({'Класс':'classes','Подкласс':'subclasses','Раса':'races','Подраса':'subraces'})[g.type];
@@ -2322,13 +2342,13 @@
         for(const g of groups){const d=el('details');d.className='tm-feature-group';const summary=el('summary',g.type+' · '+g.name);const count=el('span',String(g.rows.length));count.className='tm-group-count';summary.append(count);d.append(summary);const groupKey=resourceKey(c)+'|'+g.type+'|'+g.name+'|'+g.edition;d.dataset.featureGroup=groupKey;d.open=featureDisclosureState.get(groupKey)===true;d.addEventListener('toggle',()=>{if(d.isConnected)featureDisclosureState.set(groupKey,d.open);});for(const f of g.rows){const row=el('div');row.className='tm-weapon-card';if(g.type==='Класс'){row.dataset.featureClass=g.id.replace(/-(?:x?phb)$/,'');row.dataset.featureName=featureNormalize(f.name);row.dataset.featureEdition=g.edition;}const h=el('strong',f.name);addSheetHint(h,(f.level?'Уровень класса: '+f.level+'\n':'')+g.name+' · '+g.edition+'\nСписок из базы конструктора 1d20. Полное описание не предоставлено.');row.append(h);const cfg={...featureDefaults(g,f),...(custom[f.id]||{})};if(Object.hasOwn(custom[f.id]||{},'damage'))row.dataset.customDamage='true';row.insertAdjacentHTML('beforeend',spellQuickFacts(cfg));
             let original='';const fallback=h.dataset.tmTooltip||h.title;if(cfg.note)addSheetHint(h,cfg.note);const getOriginal=async()=>{if(original)return original;const html=await fetchFeaturePage(g);original=html?featureSectionText(html,f.name):'';addSheetHint(h,cfg.note||original||fallback+'\nТочный раздел справочника не найден.');return original;};
             const loadHint=()=>{if(!cfg.note)void getOriginal();};h.addEventListener('pointerenter',loadHint);h.addEventListener('focusin',loadHint);
-            const send=(label,formula)=>{let cmd='&{template:default} {{name='+chatSpellText(f.name,120)+'}}'+spellChatField('Особенность',g.name);if(formula)cmd+=' {{'+label+'=[['+formula+']]}}';if(cfg.note)cmd+=spellChatField('Описание',chatSpellText(cfg.note,1600));else if(!formula)cmd+=spellChatField('Справка','Описание не задано');pushRoll(cmd,f.name,'feature');};
+            const send=async(label,formula)=>{const description=await getOriginal()||usableReferenceText(cfg.note,f.name);let cmd='&{template:default} {{name='+chatSpellText(f.name,120)+'}}'+spellChatField('Особенность',g.name);if(formula)cmd+=' {{'+label+'=[['+formula+']]}}';if(description)cmd+=spellChatField('Описание',description,2200);else if(!formula)return alert('Описание недоступно. Сообщение не отправлено.');else cmd+=spellChatField('Справка','Описание недоступно; использована настроенная формула.');pushRoll(cmd,f.name,'feature');};
             const button=(name,fn)=>{const b=el('button',name);b.type='button';b.className='tm-rb';b.onclick=fn;row.append(b);};
             for(const [k,label] of [['attack','Попадание'],['damage','Урон'],['heal','Лечение']])if(safeFormula(cfg[k]||'')){button(label+' · '+cfg[k],()=>send(label,cfg[k]));row.lastElementChild.dataset.featureRoll=k;if(Object.hasOwn(custom[f.id]||{},k))row.lastElementChild.dataset.customFeatureRoll='true';}
             if(g.id==='rogue-xphb'&&featureNormalize(f.name)==='хитрий удар'&&g.lvl>=5){
                 const panel=el('div');panel.className='tm-legacy-feature-option';const selected=new Set();const opts=[['poison','Отравление · 1d6'],['trip','Подсечка · 1d6'],['withdraw','Отход · 1d6'],...(g.lvl>=14?[['daze','Ошеломление · 2d6'],['knockout','Потеря сознания · 6d6'],['obscure','Ослепление · 3d6']]:[])];const result=el('small');const roll=el('button');roll.type='button';roll.className='tm-rb';const refresh=()=>{const plan=rogueStrikePlan(g.lvl,[...selected]);roll.disabled=!plan||!selected.size;roll.textContent=plan?'🎲 Остаток: '+(plan.dice?plan.dice+'d6':'0'):'Выберите допустимые эффекты';result.textContent='Сл '+(8+calcStats(c).pb+calcStats(c).mods.dex)+' · максимум эффектов: '+(g.lvl>=11?2:1);};for(const [id,label] of opts){const l=el('label'),input=el('input');input.type='checkbox';input.onchange=()=>{if(input.checked)selected.add(id);else selected.delete(id);refresh();};l.append(input,document.createTextNode(' '+label));l.style.display='block';panel.append(l);}roll.onclick=()=>{const plan=rogueStrikePlan(g.lvl,[...selected]);if(!plan||!selected.size)return;const st=calcStats(c),dc=8+st.pb+st.mods.dex;const critical=!!document.getElementById('tm-critical')?.checked;let cmd='&{template:default} {{name=Хитрый удар'+(critical?' (крит.)':'')+'}} {{Урон='+ (plan.dice?'[['+(plan.dice*(critical?2:1))+'d6]]':'0')+'}}';for(const [, ,name,save] of plan.effects)cmd+=spellChatField(name,save?'Спасбросок '+save+' · Сл '+dc:'Без спасброска');pushRoll(cmd,'Хитрый удар','feature');};panel.append(result,roll);row.append(panel);refresh();
             }
-            button('Описание в чат',async()=>{const text=row.querySelector('.tm-feature-reference')?.dataset.referenceText||await getOriginal()||cfg.note;return sendReferenceDescription(f.name,text);});
+            button('Описание в чат',async()=>{const text=usableReferenceText(row.querySelector('.tm-feature-reference')?.dataset.referenceText,f.name)||await getOriginal()||usableReferenceText(cfg.note,f.name);return sendReferenceDescription(f.name,text);});
             button('Справочник',async()=>{const text=await getOriginal();let pane=row.querySelector('.tm-feature-reference');if(!pane){pane=el('div');pane.className='tm-feature-reference';pane.style.cssText='white-space:pre-wrap;font-size:13px;line-height:1.6;padding:8px;';row.append(pane);}pane.dataset.referenceText=text||'';pane.textContent=text||'Точное описание не найдено. Можно настроить вручную.';});
             button('Настроить',()=>{const note=prompt('Описание особенности (вручную)',cfg.note||'');if(note===null)return;const next={...cfg,note:note.slice(0,2000)};for(const [k,label] of [['castTime','Активация (действие, бонус, реакция, пассивно)'],['range','Дистанция'],['duration','Длительность']]){const v=prompt(label+' — пусто, если неизвестно',cfg[k]||'');if(v===null)return;next[k]=v.trim().slice(0,100);}for(const [k,label] of [['attack','Попадание'],['damage','Урон'],['heal','Лечение']]){const v=prompt(label+' — формула или пусто',cfg[k]||'');if(v===null)return;const f=v.replace(/\s/g,'').replace(/[кК]/g,'d');if(f&&!safeFormula(f))return alert('Некорректная формула: '+label);next[k]=f;}custom[f.id]=next;try{localStorage.setItem(key,JSON.stringify(custom));}catch(_){return alert('Не удалось сохранить настройки');}renderDrawer();});mountFeatureEffectEditor(row,c,g,f);d.append(row);}root.append(d);}
         if(!groups.length)root.append(el('small','Не удалось однозначно определить записи класса или расы в каталоге.'));
