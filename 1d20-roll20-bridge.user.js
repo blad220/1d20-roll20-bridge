@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      21.1
-// @description  v21.1: complete feature descriptions, reject title-only text
+// @version      21.2
+// @description  v21.2: structured class feature descriptions and level-aware lookup
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -2259,7 +2259,36 @@
     // Reference pages are requested only on explicit interaction. Never use a whole class page as one feature.
     const featurePageJobs=new Map(), featurePageCache=new Map(), featurePageRetry=new Map();
     const featureNormalize=v=>String(v||'').normalize('NFKC').toLowerCase().replace(/[’‘ʼ`]/g,"'").replace(/\s+/g,' ').trim();
-    function featureSectionText(html,name){
+    function featureSectionText(html,name,level=0){
+        // Resolve structured class/subclass feature blocks before legacy headings.
+        const structuredDoc=new DOMParser().parseFromString(html,'text/html');
+        const structuredRoot=structuredDoc.querySelector('main.detail');
+        const cleanName=v=>featureNormalize(v).replace(/^\*+|\*+$/g,'').replace(/\s*\([^()]+\)\s*$/,'').trim();
+        const requested=cleanName(name);
+        const candidates=[...(structuredRoot?.querySelectorAll('.block[id^="feature-"]')||[])].map(block=>{
+            const title=block.querySelector(':scope > .block-label .block-label-title');
+            const body=block.querySelector(':scope > .block-body');
+            const rank=Number(block.id.match(/^feature-(\d+)-/)?.[1]||0);
+            return {title,body,rank};
+        }).filter(x=>x.title&&x.body&&cleanName(x.title.textContent)===requested);
+        const exact=candidates.filter(x=>x.rank===Number(level));
+        const selected=exact.length===1?exact[0]:candidates.length===1?candidates[0]:null;
+        if(selected){
+            const body=selected.body.cloneNode(true);
+            body.querySelectorAll('script,style,button,svg').forEach(n=>n.remove());
+            body.querySelectorAll('tr').forEach(row=>{
+                const cells=[...row.children].filter(n=>n.matches('td,th'));
+                row.textContent=cells.map(n=>n.textContent.trim()).join(' — ')+'\n';
+            });
+            body.querySelectorAll('li').forEach(n=>n.prepend(structuredDoc.createTextNode('• ')));
+            body.querySelectorAll('br').forEach(n=>n.replaceWith(structuredDoc.createTextNode('\n')));
+            body.querySelectorAll('p,li,h2,h3,h4,h5,h6,.dnd-inset__title,table').forEach(n=>{
+                n.prepend(structuredDoc.createTextNode('\n'));
+                n.append(structuredDoc.createTextNode('\n'));
+            });
+            return usableReferenceText(body.textContent.replace(/[ \t]+/g,' ').replace(/ *\n */g,'\n').replace(/\n{3,}/g,'\n\n'),name).slice(0,10000);
+        }
+        if(candidates.length)return '';
         const doc=new DOMParser().parseFromString(html,'text/html');
         const root=doc.querySelector('main.detail');if(!root)return '';
         const norm=featureNormalize(name), headings='h2,h3,h4,h5,h6,.dnd-entry-title,.block-label';
@@ -2340,7 +2369,7 @@
         const root=el('div');root.className='tm-feature-catalog';const key='tm_feature_custom_v1:'+resourceKey(c);let custom={};try{custom=JSON.parse(localStorage.getItem(key)||'{}')||{};}catch(_){}
         const safeFormula=f=>/^(?:[1-9]\d?d[1-9]\d{0,2}|\d{1,4})(?:[+-](?:[1-9]\d?d[1-9]\d{0,2}|\d{1,4}))*$/i.test(f)&&f.length<=100;
         for(const g of groups){const d=el('details');d.className='tm-feature-group';const summary=el('summary',g.type+' · '+g.name);const count=el('span',String(g.rows.length));count.className='tm-group-count';summary.append(count);d.append(summary);const groupKey=resourceKey(c)+'|'+g.type+'|'+g.name+'|'+g.edition;d.dataset.featureGroup=groupKey;d.open=featureDisclosureState.get(groupKey)===true;d.addEventListener('toggle',()=>{if(d.isConnected)featureDisclosureState.set(groupKey,d.open);});for(const f of g.rows){const row=el('div');row.className='tm-weapon-card';if(g.type==='Класс'){row.dataset.featureClass=g.id.replace(/-(?:x?phb)$/,'');row.dataset.featureName=featureNormalize(f.name);row.dataset.featureEdition=g.edition;}const h=el('strong',f.name);addSheetHint(h,(f.level?'Уровень класса: '+f.level+'\n':'')+g.name+' · '+g.edition+'\nСписок из базы конструктора 1d20. Полное описание не предоставлено.');row.append(h);const cfg={...featureDefaults(g,f),...(custom[f.id]||{})};if(Object.hasOwn(custom[f.id]||{},'damage'))row.dataset.customDamage='true';row.insertAdjacentHTML('beforeend',spellQuickFacts(cfg));
-            let original='';const fallback=h.dataset.tmTooltip||h.title;if(cfg.note)addSheetHint(h,cfg.note);const getOriginal=async()=>{if(original)return original;const html=await fetchFeaturePage(g);original=html?featureSectionText(html,f.name):'';addSheetHint(h,cfg.note||original||fallback+'\nТочный раздел справочника не найден.');return original;};
+            let original='';const fallback=h.dataset.tmTooltip||h.title;if(cfg.note)addSheetHint(h,cfg.note);const getOriginal=async()=>{if(original)return original;const html=await fetchFeaturePage(g);original=html?featureSectionText(html,f.name,f.level):'';addSheetHint(h,cfg.note||original||fallback+'\nТочный раздел справочника не найден.');return original;};
             const loadHint=()=>{if(!cfg.note)void getOriginal();};h.addEventListener('pointerenter',loadHint);h.addEventListener('focusin',loadHint);
             const send=async(label,formula)=>{const description=await getOriginal()||usableReferenceText(cfg.note,f.name);let cmd='&{template:default} {{name='+chatSpellText(f.name,120)+'}}'+spellChatField('Особенность',g.name);if(formula)cmd+=' {{'+label+'=[['+formula+']]}}';if(description)cmd+=spellChatField('Описание',description,2200);else if(!formula)return alert('Описание недоступно. Сообщение не отправлено.');else cmd+=spellChatField('Справка','Описание недоступно; использована настроенная формула.');pushRoll(cmd,f.name,'feature');};
             const button=(name,fn)=>{const b=el('button',name);b.type='button';b.className='tm-rb';b.onclick=fn;row.append(b);};
