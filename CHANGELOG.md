@@ -1,3 +1,9 @@
+## v20.2
+
+- Карточки всех шести характеристик стали кнопками проверок с отображением бонуса.
+- Скрыты дублирующие кнопки характеристик в листе; боевые проверки сохранены.
+- Используется существующий обработчик rollCheck и передача в Roll20.
+
 ## v20.1
 
 - Restore interactive ability, skill, saving throw, initiative and hit-die buttons in the character sheet.
