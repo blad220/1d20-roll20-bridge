@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      21.4
-// @description  v21.4: combat variables and custom weapons
+// @version      21.5
+// @description  v21.5: safe formula functions, conditions and dynamic dice
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -126,10 +126,44 @@
     const safeRollText = v => String(v ?? '').replace(/[{}|]/g, '').replace(/[\r\n]/g, ' ').slice(0, 160);
     const safeRollFormula = v => validFormula(v) ? String(v).replace(/[кК]/g, 'd') : '';
     const validStat = k => Object.prototype.hasOwnProperty.call(STATS, k);
-    const formulaToken=/\$[a-z][a-z0-9_.]*(?:-[a-z][a-z0-9_.]*)*/gi;
+    const formulaToken=/\$\{[a-z][a-z0-9_.-]*\}|\$[a-z][a-z0-9_.]*(?:-[a-z][a-z0-9_.]*)*/gi;
+    const extendedFormula=f=>/\$|\b(?:min|max|floor|ceil|round|abs|if)\s*\(/i.test(String(f||''));
+    function compileFormula(raw,vars={},validate=false){
+        const src=String(raw||'').trim().toLowerCase().replace(/к/g,'d');
+        if(!src||src.length>120)throw Error('Пустая или слишком длинная формула');
+        const tokens=[];let pos=0;
+        const lex=/\s+|\$\{[a-z][a-z0-9_.-]*\}|\$[a-z][a-z0-9_.]*(?:-[a-z][a-z0-9_.]*)*|(?:min|max|floor|ceil|round|abs|if)(?=\s*\()|\d+(?:\.\d+)?|>=|<=|==|!=|[d+*/(),<>-]/y;
+        while(pos<src.length){lex.lastIndex=pos;const m=lex.exec(src);if(!m)throw Error('Недопустимый символ в позиции '+(pos+1));pos=lex.lastIndex;if(m[0].trim())tokens.push(m[0]);}
+        let i=0;const peek=()=>tokens[i],take=()=>tokens[i++],need=t=>{if(take()!==t)throw Error('Ожидалось '+t);};
+        const number=n=>({n});const render=x=>x.n!==undefined?String(x.n):x.s;
+        const numeric=x=>{if(x.n===undefined)throw Error('Кости нельзя использовать внутри числовой функции');return x.n;};
+        const checked=n=>{if(!Number.isFinite(n)||Math.abs(n)>1000000)throw Error('Число вне допустимого диапазона');return number(n);};
+        function primary(){
+            const t=take();if(t===undefined)throw Error('Незавершённая формула');
+            if(t==='('){const a=expression();need(')');return a;}
+            if(t.startsWith('$')){const key=t.replace(/^\$\{?|\}$/g,'');if(!validate&&!Object.hasOwn(vars,key))throw Error('Неизвестная или недоступная переменная $'+key);return checked(validate?1:vars[key].value);}
+            if(/^\d/.test(t))return checked(Number(t));
+            if(['min','max','floor','ceil','round','abs','if'].includes(t)){
+                need('(');const args=[expression()];while(peek()===','){take();args.push(expression());}need(')');
+                if(t==='if'){if(args.length!==3)throw Error('if требует три аргумента');return numeric(args[0])?args[1]:args[2];}
+                if(['min','max'].includes(t)){if(args.length<2)throw Error(t+' требует минимум два аргумента');}else if(args.length!==1)throw Error(t+' требует один аргумент');
+                return checked(Math[t](...args.map(numeric)));
+            }
+            throw Error('Неожиданный элемент '+t);
+        }
+        function dice(){let a=peek()==='d'?number(1):primary();if(peek()==='d'){take();const b=primary(),n=numeric(a),s=numeric(b);if(!validate&&(!Number.isInteger(n)||n<0||n>100||!Number.isInteger(s)||s<1||s>1000))throw Error('Кости: количество 0–100, размер 1–1000');a=n===0?number(0):{s:n+'d'+s};}return a;}
+        function unary(){if(peek()==='+'||peek()==='-'){const op=take(),a=unary();return a.n!==undefined?checked(op==='-'?-a.n:a.n):{s:op==='-'?'(-'+render(a)+')':render(a)};}return dice();}
+        function combine(a,b,op){if(a.n!==undefined&&b.n!==undefined){const x=a.n,y=b.n;if(op==='/'&&y===0){if(validate)return number(1);throw Error('Деление на ноль');}return checked(op==='+'?x+y:op==='-'?x-y:op==='*'?x*y:x/y);}return {s:'('+render(a)+op+(b.n<0?'('+render(b)+')':render(b))+')'};}
+        function mul(){let a=unary();while(['*','/'].includes(peek())){const op=take();a=combine(a,unary(),op);}return a;}
+        function sum(){let a=mul();while(['+','-'].includes(peek())){const op=take();a=combine(a,mul(),op);}return a;}
+        function expression(){let a=sum();if(['>=','<=','>','<','==','!='].includes(peek())){const op=take(),x=numeric(a),y=numeric(sum());a=number(Number(op==='>='?x>=y:op==='<='?x<=y:op==='>'?x>y:op==='<'?x<y:op==='=='?x===y:x!==y));}return a;}
+        const result=expression();if(i!==tokens.length)throw Error('Лишний элемент '+peek());
+        return render(result);
+    }
     const validFormula = f => {
         const raw=String(f||'');
-        return raw.length<=120&&/^[0-9dDкК+\-*/()\s.]+$/.test(raw.replace(formulaToken,'1'));
+        if(!extendedFormula(raw))return /^[0-9dDкК+\-*/()\s.]+$/.test(raw)&&raw.length<=120;
+        try{compileFormula(raw,{},true);return true;}catch(_){return false;}
     };
     function formulaVariables(c){
         if(!c)return {};
@@ -192,14 +226,7 @@
         }
         return out;
     }
-    function resolveFormulaVariables(raw,vars){
-        return String(raw).replace(formulaToken,token=>{
-            const key=token.slice(1).toLowerCase();
-            if(!Object.hasOwn(vars,key))throw Error('Неизвестная или недоступная переменная '+token);
-            const value=vars[key].value;
-            return value<0?'('+value+')':String(value);
-        });
-    }
+    function resolveFormulaVariables(raw,vars){return extendedFormula(raw)?compileFormula(raw,vars):String(raw);}
     function formulaHelp(c){
         return Object.entries(formulaVariables(c)).map(([k,v])=>'$'+k+' ('+v.value+') — '+v.label).join('\n');
     }
@@ -208,19 +235,20 @@
     }
     function mountFormulaHelp(input,c){
         const help=document.createElement('details'),title=document.createElement('summary'),list=document.createElement('div'),preview=document.createElement('small');
-        title.textContent='Переменные формулы';help.append(title,preview,list);
+        title.textContent='Переменные и функции';const search=document.createElement('input');search.type='search';search.placeholder='Поиск переменной…';const syntax=document.createElement('small');syntax.textContent='min(a,b), max(a,b), floor(a), ceil(a), round(a), abs(a), if(a>=b,x,y). Для костей: ${rogue.sneak.dice}d6, 1d${monk.die}.';help.append(title,preview,syntax,search,list);
         list.style.cssText='max-height:220px;overflow:auto;display:flex;flex-direction:column;gap:3px';
         const refresh=()=>{
             const vars=formulaVariables(getState().activeChar||c);
             list.replaceChildren();
             for(const [key,v] of Object.entries(vars)){
+                if(search.value.trim()&&!('$'+key+' '+v.label).toLowerCase().includes(search.value.trim().toLowerCase()))continue;
                 const b=document.createElement('button');b.type='button';b.className='tm-rb';b.textContent='$'+key+' ('+v.value+') — '+v.label;
-                b.onclick=()=>{const pos=input.selectionStart??input.value.length,end=input.selectionEnd??pos;input.setRangeText('$'+key,pos,end,'end');input.dispatchEvent(new Event('input',{bubbles:true}));input.focus();};list.append(b);
+                b.onclick=()=>{const pos=input.selectionStart??input.value.length,end=input.selectionEnd??pos;input.setRangeText('${'+key+'}',pos,end,'end');input.dispatchEvent(new Event('input',{bubbles:true}));input.focus();};list.append(b);
             }
             update(vars);
         };
         const update=vars=>{try{preview.textContent=input.value?'Сейчас: '+resolveFormulaVariables(input.value,vars):'Выберите переменную для вставки';}catch(e){preview.textContent=e.message;}};
-        help.addEventListener('toggle',()=>{if(help.open)refresh();});
+        help.addEventListener('toggle',()=>{if(help.open)refresh();});search.addEventListener('input',refresh);
         input.addEventListener('input',()=>update(formulaVariables(getState().activeChar||c)));
         input.parentElement.append(help);
     }
@@ -868,7 +896,7 @@
         return '['+name+'](`'+payload+')';
     }
     function damageChatButton(label,formula,context){
-        let f=safeRollFormula(formula); if(!f)return '';if(f.includes('$')){try{f=resolveFormulaVariables(f,formulaVariables(getState().activeChar));}catch(e){alert(e.message);return '';}}
+        let f=safeRollFormula(formula); if(!f)return '';if(extendedFormula(f)){try{f=resolveFormulaVariables(f,formulaVariables(getState().activeChar));}catch(e){alert(e.message);return '';}}
         return chatButton(label+' · '+f,'/roll '+f+' '+chatSpellText(context+' — '+label,180).replace(/[()]/g,''));
     }
     function deferAttackDamage(cmd){
@@ -1072,11 +1100,11 @@
         return cmd.length+extra.length<=3800&&cmd.length<3650?cmd+extra:cmd;
     }
     function pushRoll(cmd, toastTxt, kind) {
-        if(typeof cmd==='string'&&/\[\[[^\]]*\$[a-z]/i.test(cmd)){
+        if(typeof cmd==='string'&&[...cmd.matchAll(/\[\[([^\]]+)\]\]/g)].some(m=>extendedFormula(m[1]))){
             try{
                 const vars=formulaVariables(getState().activeChar),details=[];
                 cmd=cmd.replace(/\[\[([^\]]+)\]\]/g,(all,f)=>{
-                    if(!/\$[a-z]/i.test(f))return all;
+                    if(!extendedFormula(f))return all;
                     const resolved=resolveFormulaVariables(f,vars);
                     if(!validFormula(resolved))throw Error('Некорректная формула: '+f);
                     details.push(f+' → '+resolved);
