@@ -1,3 +1,10 @@
+## v21.5
+
+- Compile extended formulas locally with a restricted expression parser (no eval).
+- Support min, max, floor, ceil, round, abs, if and numeric comparisons.
+- Support dynamic dice counts and sizes using braced variables, e.g. `${rogue.sneak.dice}d6`.
+- Search variable hints and insert braced tokens; preserve formula whitespace.
+
 ## v21.4
 
 - Add combat, skill, save, movement, resource, spell slot and equipped weapon variables.
