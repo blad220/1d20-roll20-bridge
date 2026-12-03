@@ -1,3 +1,9 @@
+## v21.4
+
+- Add combat, skill, save, movement, resource, spell slot and equipped weapon variables.
+- Add custom item dialog with weapon creation and editing, attack ability selection, weapon properties and mastery.
+- Reuse existing weapon combat and equipment mechanics.
+
 ## v21.3
 
 - Add dynamic character variables to custom roll formulas: ability scores and modifiers, proficiency, levels, spell statistics, HP and equipment bonuses.
