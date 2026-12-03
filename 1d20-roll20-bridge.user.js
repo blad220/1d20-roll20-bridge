@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      20.4
-// @description  v20.4: always available unarmed strike in combat
+// @version      20.5
+// @description  v20.5: reliable direct reference descriptions in Roll20
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -1346,6 +1346,28 @@
         return clean.length>limit?clean.slice(0,Math.max(0,limit-1))+'…':clean;
     }
     function spellChatField(label,value,limit=500){return value===null||value===undefined||value===''?'':' {{'+label+'='+chatSpellText(value,limit)+'}}';}
+    function sendReferenceDescription(name,description,scaling='',kind='feature'){
+        const title=chatSpellText(name,150);
+        const body=chatSpellText(description,10000),higher=chatSpellText(scaling,10000);
+        if(!body&&!higher){alert('Описание недоступно. Сообщение не отправлено.');return;}
+        let cmd='&{template:default} {{name='+title+'}}';
+        const extra=higher?spellChatField('На высших уровнях',higher,650):'';
+        cmd+=spellChatField('Описание',body,Math.max(100,3600-cmd.length-extra.length))+extra;
+        const old=journalContext;journalContext={skip:true};
+        try{return pushRoll(cmd,title,kind);}finally{journalContext=old;}
+    }
+    async function resolveSpellDescription(slug,info,card){
+        const visible=card?.querySelector('.tm-spell-desc');
+        const parts=[];let higher=false;const scaling=[];
+        for(const n of visible?.children||[]){if(n.matches('h4')){higher=true;continue;}if(n.matches('p:not(.tm-spell-description-note)'))(higher?scaling:parts).push(n.textContent.trim());}
+        if(parts.length||String(info.description||'').trim())return {...info,description:parts.join('\n\n')||info.description,scaling:scaling.join('\n\n')||info.scaling};
+        if(!/^[a-z0-9-]{1,160}$/i.test(String(slug||'')))return info;
+        try{
+            const res=await fetch('/wp-json/dnd/v1/item-html/spells/'+encodeURIComponent(slug),{credentials:'same-origin'});
+            if(res.ok){const data=await res.json(),html=typeof data==='string'?data:data.html||data.content||'';if(html){const parsed=parseSpellHtml(slug,html);setSpellCache({...getSpellCache(),[slug]:parsed});return {...info,description:parsed.description||info.description,scaling:parsed.scaling||info.scaling};}}
+        }catch(_){}
+        return info;
+    }
     function spellChatMeta(info,slot,slug,dc,atk,choice){
         const f=spellChatField;
         return f('Заклинание',[info.nameEn,info.school,info.edition?'D&D '+info.edition:'',slot.baseLevel===0?'Заговор':'Базовый уровень '+slot.baseLevel].filter(Boolean).join(' · '),220)
@@ -1819,7 +1841,7 @@
     function gearAbilityReady(a){return !!a?.enabled&&(!a.conditional||a.active);}
     function toggleGearAbility(c,id,index){const e=readEquipment(c),v=e.config[id],a=v?.abilities[index];if(!a?.enabled||!a.conditional||![e.main,e.off,e.armor,...e.extra].includes(id)||(v.requiresAttunement&&!v.attuned))return;a.active=!a.active;if(!a.active)a.left=0;try{localStorage.setItem(equipmentKey(c),JSON.stringify(e,(k,v)=>k==='featureEffects'?undefined:v));renderDrawer();}catch(err){alert('Ошибка сохранения: '+err.message);}}
     function gearAbilityFormula(v){const f=String(v||'').trim().replace(/[кК]/g,'d');return /^(?:\d{1,3}d\d{1,3}|\d{1,4})(?:[+-](?:\d{1,3}d\d{1,3}|\d{1,4}))*$/i.test(f)&&f.length<=100?f:'';}
-    function gearAbilityCommand(item,a,kind){const labels={attack:'Попадание',damage:'Урон',heal:'Лечение',info:'Описание'};if(!gearAbilityReady(a)||!Object.hasOwn(labels,kind))return '';const f=kind==='info'?'':gearAbilityFormula(a[kind]);if(kind!=='info'&&!f)return '';let cmd='&{template:default} {{name='+safeRollText(item+' — '+a.name+' — '+labels[kind])+'}}';if(f)cmd+=' {{'+labels[kind]+'=[['+f+']]}}';if(a.save)cmd+=' {{Спасбросок='+safeRollText(STATS[a.save]+(a.dc?' · Сл '+a.dc:''))+'}}';if(a.duration)cmd+=' {{Длительность='+safeRollText(a.duration)+'}}';if(a.condition)cmd+=' {{Условие='+safeRollText(a.condition)+'}}';if(kind==='info'&&a.description){const t=a.description.replace(/[{}|]/g,'').replace(/[\r\n]/g,' ');cmd+=' {{Описание='+t+'}}';}return cmd;}
+    function gearAbilityCommand(item,a,kind){const labels={attack:'Попадание',damage:'Урон',heal:'Лечение',info:'Описание'};if(!gearAbilityReady(a)||!Object.hasOwn(labels,kind))return '';const f=kind==='info'?'':gearAbilityFormula(a[kind]);if(kind!=='info'&&!f)return '';let cmd='&{template:default} {{name='+safeRollText(item+' — '+a.name+' — '+labels[kind])+'}}';if(f)cmd+=' {{'+labels[kind]+'=[['+f+']]}}';if(a.save)cmd+=' {{Спасбросок='+safeRollText(STATS[a.save]+(a.dc?' · Сл '+a.dc:''))+'}}';if(a.duration)cmd+=' {{Длительность='+safeRollText(a.duration)+'}}';if(a.condition)cmd+=' {{Условие='+safeRollText(a.condition)+'}}';if(kind==='info'){if(!String(a.description||'').trim()){alert('Описание способности предмета не задано.');return '';}cmd+=spellChatField('Описание',a.description,2400);}return cmd;}
     function gearStructuredButtons(a){return (a.v.abilities||[]).map((v,i)=>!v.enabled?'':'<div class="tm-weapon-card"><strong tabindex="0" title="'+esc([v.description,v.condition,v.duration].filter(Boolean).join('\n\n'))+'">'+esc(v.name)+'</strong>'+(v.conditional?'<button type="button" class="tm-rb" data-gear-id="'+esc(a.id)+'" data-gear-kind="toggle:'+i+'">'+(v.active?'Выключить':'Активировать')+'</button>':'')+spellQuickFacts(v)+['attack','damage','heal','info'].filter(k=>!v.spellSlug&&gearAbilityReady(v)&&(k==='info'||v[k])).map(k=>'<button type="button" class="tm-rb tm-gear-structured" data-gear-id="'+esc(a.id)+'" data-gear-kind="custom:'+i+':'+k+'">'+esc(({attack:'Попадание',damage:'Урон',heal:'Лечение',info:'Описание'})[k])+(v[k]?' · '+esc(v[k]):'')+'</button>').join('')+'</div>').join('');}
     function readEquipment(c){
         if(!renderCalculationContext||renderCalculationContext.character!==c||typeof structuredClone!=='function')return computeEquipment(c);
@@ -1852,8 +1874,9 @@
         const btn=(kind,label)=>'<button type="button" class="tm-rb tm-spell-cast" data-gear-spell-id="'+esc(x.item.id)+'" data-gear-spell-index="'+x.index+'" data-gear-spell-roll="'+kind+'">'+esc(label)+'</button>';
         return '<div class="tm-spell-entry" data-search="'+esc([name,m.info.nameEn,x.item.name,a.spellSlug].join(' ').toLowerCase())+'"><article class="tm-spell tm-spell-v9" data-gear-spell-key="'+esc(x.item.id+'|'+x.index)+'" data-damage="'+spellDamagePalette(m.info,m.preview)+'"><header><div><strong>'+esc(name)+'</strong><small>'+esc(x.item.name+' · '+m.slot.label)+'</small></div></header>'+spellQuickFacts({...m.info,castTime:a.castTime||m.info.castTime,range:a.range||m.info.range,duration:a.duration||m.info.duration})+'<div class="tm-spell-tags"><span>Без расхода ячеек</span>'+(x.item.v.chargeMax?'<span data-tm-charge-label="'+esc(x.item.id)+'">Заряды '+x.item.v.charges+'/'+x.item.v.chargeMax+'</span>':'')+(m.preview.save||a.save?'<span>'+esc((a.save?STATS[a.save]:m.preview.save)+(a.dc?' · Сл '+a.dc:' · Сл не указана'))+'</span>':'')+'</div>'+(!m.attack&&(m.preview.hasAtk||m.projectile?.attack)?spellHint('!','Укажите бонус магической атаки в свойствах предмета.','unknown'):'')+(m.unknown?spellHint('!','Усиление не подтверждено; проверьте описание.','unknown'):'')+(m.damageLabel?'<div class="tm-spell-result">'+esc(m.damageLabel)+spellAverageMarkup(m.fields,m.projectile,m.preview)+'</div>':'')+spellDescriptionMarkup(m.info,!m.damageLabel||m.unknown)+'<div class="tm-spell-actions">'+(m.attack?btn('attack','Попадание · '+(m.count>1?m.count+' × ':'')+m.attack):'')+(m.damageLabel?btn('damage',(a.heal&&!a.damage?'Лечение':'Урон / лечение')+' · '+m.damageLabel):'')+btn('info','Описание в чат')+'</div></article></div>';
     }
-    function rollEquipmentSpell(c,id,index,kind){
+    async function rollEquipmentSpell(c,id,index,kind){
         const x=gearSpellEntries(c).find(v=>v.item.id===id&&v.index===index);if(!x)return;const stats=calcStats(c),a=x.a,m=gearSpellModel(c,x,getSpellCache(),stats.lvl||stats.level||Number(c.level)||1,document.getElementById('tm-roll-mode')?.value||'normal');if(!m)return;
+        if(kind==='info'){const info=await resolveSpellDescription(a.spellSlug,m.info,null);return sendReferenceDescription(info.name||a.name,info.description||a.description,info.scaling,'spell');}
         let cmd='&{template:default} {{name='+chatSpellText(m.info.name||a.name,100)+' — '+({attack:'попадание',damage:'урон / лечение',info:'описание'}[kind]||'')+'}}'+spellChatField('Предмет',x.item.name)+spellChatField('Уровень',m.slot.label);
         if(kind==='attack'){if(!m.attack)return;for(let i=1;i<=m.count;i++)cmd+=' {{Атака'+(m.count>1?' '+i:'')+'=[['+m.attack+']]}}';}
         else if(kind==='damage'){if(m.projectile&&!m.projectile.attack)cmd+=' {{Урон одного снаряда=[['+m.projectile.formula+']]}}'+spellChatField('Снаряды',m.projectile.count);else if(m.projectile?.attack){for(let i=1;i<=m.projectile.count;i++)cmd+=' {{Урон '+i+'=[['+m.projectile.formula+']]}}';}else if(m.fields)cmd+=m.fields;else return;}
@@ -2049,7 +2072,7 @@
     }
     function referenceButton(type,slug,name){
         const b=document.createElement('button');b.type='button';b.className='tm-rb';b.textContent='Описание в чат';b.title=name+' — без расхода ресурсов';
-        b.onclick=async()=>{b.disabled=true;try{const item=await loadReference(type,slug);if(!item){alert('Описание не загружено. Попробуйте ещё раз.');return;}const clean=v=>String(v).replace(/[{}|\[\]@%&]/g,'').replace(/\s+/g,' ').trim();const text=clean(item.text);pushRoll('&{template:default} {{name='+clean(item.title).slice(0,150)+'}} {{Описание='+text.slice(0,2800)+(text.length>2800?' …':'')+'}}',item.title,'feature');}finally{b.disabled=false;}};return b;
+        b.onclick=async()=>{b.disabled=true;try{const item=await loadReference(type,slug);if(!item){alert('Описание не загружено. Попробуйте ещё раз.');return;}sendReferenceDescription(item.title||name,item.text);}finally{b.disabled=false;}};return b;
     }
     const BACKGROUND_FEATS = {"aberrant-heir-efa":["aberrant-dragonmark-efa"],"archaeologist-efa":["skilled-xphb"],"artisan-xphb":["crafter-xphb"],"astral-drifter-aag":["magic-initiate-phb"],"carouser-abh":["tireless-reveler-abh"],"charlatan-xphb":["skilled-xphb"],"chondathan-freebooter-frhof":["skilled-xphb"],"criminal-xphb":["alert-xphb"],"dead-magic-dweller-frhof":["healer-xphb"],"dragon-cultist-frhof":["cult-of-the-dragon-initiate-frhof"],"emerald-enclave-caretaker-frhof":["emerald-enclave-fledgling-frhof"],"entertainer-xphb":["musician-xphb"],"farmer-xphb":["tough-xphb"],"flaming-fist-mercenary-frhof":["tough-xphb"],"gate-warden-sato":["scion-of-the-outer-planes-sato"],"giant-foundling-bgg":["strike-of-the-giants-bgg"],"guard-xphb":["alert-xphb"],"harper-frhof":["harper-agent-frhof"],"hermit-xphb":["healer-xphb"],"house-agent-efa":["lucky-xphb"],"house-cannith-heir-efa":["mark-of-making-efa"],"house-deneith-heir-efa":["mark-of-sentinel-efa"],"house-ghallanda-heir-efa":["mark-of-hospitality-efa"],"house-jorasco-heir-efa":["mark-of-healing-efa"],"house-kundarak-heir-efa":["mark-of-warding-efa"],"house-lyrandar-heir-efa":["mark-of-storm-efa"],"house-medani-heir-efa":["mark-of-detection-efa"],"house-orien-heir-efa":["mark-of-passage-efa"],"house-phiarlan-heir-efa":["mark-of-shadow-efa"],"house-sivis-heir-efa":["mark-of-scribing-efa"],"house-tharashk-heir-efa":["mark-of-finding-efa"],"house-thuranni-heir-efa":["mark-of-shadow-efa"],"house-vadalis-heir-efa":["mark-of-handling-efa"],"ice-fisher-frhof":["alert-xphb"],"inquisitive-efa":["alert-xphb"],"knight-of-solamnia-dsotdq":["squire-of-solamnia-dsotdq"],"knight-of-the-gauntlet-frhof":["tyro-of-the-gauntlet-frhof"],"lords-alliance-vassal-frhof":["lords-alliance-agent-frhof"],"lorehold-student-scc":["strixhaven-initiate-scc"],"lorwyn-expert-lfl":["child-of-the-sun-lfl"],"mage-of-high-sorcery-dsotdq":["initiate-of-high-sorcery-dsotdq"],"merchant-xphb":["lucky-xphb"],"mulhorandi-tomb-raider-frhof":["lucky-xphb"],"mythalkeeper-frhof":["crafter-xphb"],"noble-xphb":["skilled-xphb"],"planar-philosopher-sato":["scion-of-the-outer-planes-sato"],"prismari-student-scc":["strixhaven-initiate-scc"],"purple-dragon-squire-frhof":["purple-dragon-rook-frhof"],"quandrix-student-scc":["strixhaven-initiate-scc"],"rashemi-wanderer-frhof":["tough-xphb"],"rune-carver-bgg":["rune-shaper-bgg"],"sailor-xphb":["tavern-brawler-xphb"],"scribe-xphb":["skilled-xphb"],"shadowmasters-exile-frhof":["savage-attacker-xphb"],"shadowmoor-expert-lfl":["shadowmoor-hexer-lfl"],"silverquill-student-scc":["strixhaven-initiate-scc"],"soldier-xphb":["savage-attacker-xphb"],"spellfire-initiate-frhof":["spellfire-spark-frhof"],"vampire-devotee-abh":["vampires-plaything-abh"],"vampire-survivor-abh":["vampire-hunter-abh"],"wayfarer-xphb":["lucky-xphb"],"wildspacer-aag":["tough-phb"],"witherbloom-student-scc":["strixhaven-initiate-scc"],"zhentarim-mercenary-frhof":["zhentarim-ruffian-frhof"],"agent-of-the-ninth-quill-au":["arcane-infiltrator-au"],"bejeweled-conclave-spy-au":["arcane-eloquence-au"],"cosmic-dawn-experiment-au":["transmuted-anatomy-au"],"covenant-of-the-grave-recruit-au":["arcane-undertaker-au"],"crucible-storm-chaser-au":["arcane-overload-au"],"familiar-trainer-au":["familiar-friend-au"],"horizon-weaver-initiate-au":["portal-jumper-au"],"phantasmic-circus-trouper-au":["arcane-artist-au"],"seer-apprentice-au":["arcane-omens-au"],"ward-of-the-sheltering-hands-au":["arcane-safeguard-au"]};
     function selectedFeatSlugs(c){
@@ -2208,8 +2231,8 @@
             if(g.id==='rogue-xphb'&&featureNormalize(f.name)==='хитрий удар'&&g.lvl>=5){
                 const panel=el('div');panel.className='tm-legacy-feature-option';const selected=new Set();const opts=[['poison','Отравление · 1d6'],['trip','Подсечка · 1d6'],['withdraw','Отход · 1d6'],...(g.lvl>=14?[['daze','Ошеломление · 2d6'],['knockout','Потеря сознания · 6d6'],['obscure','Ослепление · 3d6']]:[])];const result=el('small');const roll=el('button');roll.type='button';roll.className='tm-rb';const refresh=()=>{const plan=rogueStrikePlan(g.lvl,[...selected]);roll.disabled=!plan||!selected.size;roll.textContent=plan?'🎲 Остаток: '+(plan.dice?plan.dice+'d6':'0'):'Выберите допустимые эффекты';result.textContent='Сл '+(8+calcStats(c).pb+calcStats(c).mods.dex)+' · максимум эффектов: '+(g.lvl>=11?2:1);};for(const [id,label] of opts){const l=el('label'),input=el('input');input.type='checkbox';input.onchange=()=>{if(input.checked)selected.add(id);else selected.delete(id);refresh();};l.append(input,document.createTextNode(' '+label));l.style.display='block';panel.append(l);}roll.onclick=()=>{const plan=rogueStrikePlan(g.lvl,[...selected]);if(!plan||!selected.size)return;const st=calcStats(c),dc=8+st.pb+st.mods.dex;const critical=!!document.getElementById('tm-critical')?.checked;let cmd='&{template:default} {{name=Хитрый удар'+(critical?' (крит.)':'')+'}} {{Урон='+ (plan.dice?'[['+(plan.dice*(critical?2:1))+'d6]]':'0')+'}}';for(const [, ,name,save] of plan.effects)cmd+=spellChatField(name,save?'Спасбросок '+save+' · Сл '+dc:'Без спасброска');pushRoll(cmd,'Хитрый удар','feature');};panel.append(result,roll);row.append(panel);refresh();
             }
-            button('Описание в чат',async()=>{const text=cfg.note||await getOriginal();if(!text)return alert('Точное описание не найдено. Укажите его вручную.');pushRoll('&{template:default} {{name='+chatSpellText(f.name,120)+'}}'+spellChatField('Описание',chatSpellText(text,2600)),f.name,'feature');});
-            button('Справочник',async()=>{const text=await getOriginal();let pane=row.querySelector('.tm-feature-reference');if(!pane){pane=el('div');pane.className='tm-feature-reference';pane.style.cssText='white-space:pre-wrap;font-size:13px;line-height:1.6;padding:8px;';row.append(pane);}pane.textContent=text||'Точное описание не найдено. Можно настроить вручную.';});
+            button('Описание в чат',async()=>{const text=row.querySelector('.tm-feature-reference')?.dataset.referenceText||await getOriginal()||cfg.note;return sendReferenceDescription(f.name,text);});
+            button('Справочник',async()=>{const text=await getOriginal();let pane=row.querySelector('.tm-feature-reference');if(!pane){pane=el('div');pane.className='tm-feature-reference';pane.style.cssText='white-space:pre-wrap;font-size:13px;line-height:1.6;padding:8px;';row.append(pane);}pane.dataset.referenceText=text||'';pane.textContent=text||'Точное описание не найдено. Можно настроить вручную.';});
             button('Настроить',()=>{const note=prompt('Описание особенности (вручную)',cfg.note||'');if(note===null)return;const next={...cfg,note:note.slice(0,2000)};for(const [k,label] of [['castTime','Активация (действие, бонус, реакция, пассивно)'],['range','Дистанция'],['duration','Длительность']]){const v=prompt(label+' — пусто, если неизвестно',cfg[k]||'');if(v===null)return;next[k]=v.trim().slice(0,100);}for(const [k,label] of [['attack','Попадание'],['damage','Урон'],['heal','Лечение']]){const v=prompt(label+' — формула или пусто',cfg[k]||'');if(v===null)return;const f=v.replace(/\s/g,'').replace(/[кК]/g,'d');if(f&&!safeFormula(f))return alert('Некорректная формула: '+label);next[k]=f;}custom[f.id]=next;try{localStorage.setItem(key,JSON.stringify(custom));}catch(_){return alert('Не удалось сохранить настройки');}renderDrawer();});mountFeatureEffectEditor(row,c,g,f);d.append(row);}root.append(d);}
         if(!groups.length)root.append(el('small','Не удалось однозначно определить записи класса или расы в каталоге.'));
         host.append(root);
@@ -2699,7 +2722,7 @@
         for(const src of sources){
             const own=n=>n.closest('.tm-weapon-card,.tm-spell')===src;
             const heading=src.querySelector(':scope > strong,:scope > header strong,:scope > div:first-child');const name=heading?.textContent.trim();if(!name)continue;
-            const buttons=[...src.querySelectorAll('button')].filter(b=>own(b)&&!src.contains(b.closest('details'))&&!b.matches('.tm-card-more,.tm-slot-tab,.tm-slot-level,.tm-edit-spell,.tm-item-ref-button')&&!/^(Настроить|Справочник)$/.test(b.textContent.trim()));if(!buttons.length)continue;
+            const buttons=[...src.querySelectorAll('button')].filter(b=>own(b)&&!src.contains(b.closest('details'))&&!b.matches('.tm-card-more,.tm-slot-tab,.tm-slot-level,.tm-edit-spell')&&!/^(Настроить|Справочник)$/.test(b.textContent.trim()));if(!buttons.length)continue;
             const spell=src.matches('.tm-spell');
             const origin=src.closest('.tm-feature-group')?.querySelector('summary')?.textContent||src.closest('.tm-weapon-card')?.parentElement.closest('.tm-weapon-card')?.querySelector('strong')?.textContent||src.querySelector('header small')?.textContent||(spell?'Магия':src.closest('[data-section=attacks]')?'Атаки':'Особенности');
             const anchor=src.querySelector('[data-eqid],[data-slug],[data-gear-id],[data-gear-spell-id]');
@@ -3164,18 +3187,11 @@
         d.innerHTML = h;
         mountDrawerOrder(d);
         for(const [id,key] of [['tm-chat-preview','preview'],['tm-chat-compact','compact'],['tm-chat-deferred','deferred']]){const el=d.querySelector('#'+id);el.onchange=()=>{try{localStorage.setItem('tm_chat_preferences_v1',JSON.stringify({...chatPreferences(),[key]:el.checked}));}catch(e){alert('Не удалось сохранить настройки.');}};}
-        d.querySelectorAll('.tm-spell-share').forEach(b=>b.onclick=()=>{
-            const slug=b.dataset.slug, {info,rule,base}=spellSourceData(slug);
-            const opt=spellRollOptions(activeChar,base).find(o=>o.id===b.dataset.slot);
-            const n=opt?.n??base, ability=validStat(b.dataset.ability)?b.dataset.ability:scStat;
-            const slot={baseLevel:base,castLevel:n,label:n===null?'Не определена':n===0?'Заговор':n+' ур. (справка)'};
-            const model=n===null?null:characterSpellData(activeChar,slug,info,rule,slot,ability,{mods,pb,lvl});
-            const preview=model?.preview??info, atk=model?.attack??(mods[ability]+pb);
-            let cmd='&{template:default} {{name='+chatSpellText(preview.name||b.dataset.sname,100)+' — описание}}'+spellChatField('Статус','Справка: не применено, ресурсы не расходуются')+spellChatMeta(preview,slot,slug,8+atk,atk,null);
-            const fields=model?.fields??buildSpellRollFields(preview,ability,mods,lvl);
-            const formulas=[...fields.matchAll(/\{\{([^=]+)=\[\[(.*?)\]\]\}\}/g)].map(m=>m[1]+': '+m[2]);
-            if(formulas.length)cmd+=spellChatField('Формулы (без броска)',formulas.join(' / '));
-            return pushRoll(spellChatDescription(cmd,preview,8+atk,slug),preview.name||b.dataset.sname,'spell');
+        d.querySelectorAll('.tm-spell-share').forEach(b=>b.onclick=async()=>{
+            if(b.disabled)return;b.disabled=true;
+            try{const slug=b.dataset.slug,info=await resolveSpellDescription(slug,spellSourceData(slug).info,b.closest('.tm-spell'));
+                return sendReferenceDescription(info.name||b.dataset.sname,info.description,info.scaling,'spell');
+            }finally{b.disabled=false;}
         });
         const search=d.querySelector('#tm-spell-search'), compact=d.querySelector('#tm-spell-compact'), list=d.querySelector('#tm-spell-list');
         if(search&&compact&&list){
