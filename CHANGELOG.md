@@ -1,3 +1,9 @@
+## v21.7
+
+- Add up to six independently configured custom weapon damage components, with dynamic formulas and damage types.
+- Support every-hit or manually selected hit application and per-component critical dice rules.
+- Show component previews and separate damage rolls in Roll20 chat.
+
 ## v21.6
 
 - Add custom armor and shield creation and editing.
