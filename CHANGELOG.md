@@ -1,3 +1,9 @@
+## v21.2
+
+- Resolve class and subclass feature descriptions from structured feature blocks using title and level.
+- Preserve nested headings, lists and table rows in reference text.
+- Retain legacy heading lookup for older page layouts.
+
 ## v21.0
 
 - Контрастное имя персонажа в главной панели независимо от темы сайта.
