@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      22.0
-// @description  v22.0: universal ability editor for features and equipment
+// @version      22.1
+// @description  v22.1: timed mechanical effects for universal abilities
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -839,7 +839,7 @@
     function calcStats(c, withoutOverlay=false) {
         if(!renderCalculationContext||renderCalculationContext.character!==c)return computeStats(c,withoutOverlay);
         let dependencies;
-        try{dependencies=renderStorageDependencies(c,withoutOverlay?[featKey]:[equipmentKey,featureEffectKey,featKey]);}catch(_){return computeStats(c,withoutOverlay);}
+        try{dependencies=renderStorageDependencies(c,withoutOverlay?[featKey]:[equipmentKey,featureEffectKey,featKey,effectKey]);}catch(_){return computeStats(c,withoutOverlay);}
         return renderMemo(c,withoutOverlay?'baseStats':'stats',dependencies,()=>computeStats(c,withoutOverlay));
     }
     function computeStats(c, withoutOverlay=false) {
@@ -1199,9 +1199,9 @@
         if(!x||typeof x.slug!=='string'||!(/^[a-z0-9-]{1,160}$/i.test(x.slug)))return null;
         return {slug:x.slug,name:String(x.name||x.slug).slice(0,160),level:healthInt(x.level,0,9,0),dc:healthInt(x.dc,1,50,10),repeat:asArray(x.repeat).slice(0,12).filter(p=>p&&validFormula(String(p.formula||''))).map(p=>({formula:safeRollFormula(p.formula),type:String(p.type||'').slice(0,100),save:String(p.save||'').slice(0,60),action:['action','bonus','none'].includes(p.action)?p.action:'none'}))};
     }
-    function effectLabel(e){return e.spell?.name||EFFECTS[e.id]?.[0]||e.id;}
+    function effectLabel(e){return e.universal?.name||e.spell?.name||EFFECTS[e.id]?.[0]||e.id;}
     function readEffects(c) {
-        try {const x=JSON.parse(localStorage.getItem(effectKey(c))||'{}');return {round:Number.isSafeInteger(x.round)&&x.round>0?x.round:1,effects:asArray(x.effects).filter(e=>e&&Number.isInteger(e.left)&&e.left>0&&e.left<=14400).flatMap(e=>{const spell=normalizeSpellSnapshot(e.spell);if(!Object.hasOwn(EFFECTS,e.id)&&!(spell&&e.id==='spell:'+spell.slug))return [];return [{id:e.id,left:e.left,concentration:!!e.concentration,...(Number.isSafeInteger(e.startRound)&&e.startRound>0?{startRound:e.startRound}:{}),...(spell?{spell}:{})}];})};}catch(e){return {round:1,effects:[]};}
+        try {const x=JSON.parse(localStorage.getItem(effectKey(c))||'{}');return {round:Number.isSafeInteger(x.round)&&x.round>0?x.round:1,effects:asArray(x.effects).filter(e=>e&&Number.isInteger(e.left)&&e.left>0&&e.left<=14400).flatMap(e=>{const spell=normalizeSpellSnapshot(e.spell),universal=normalizeUniversalEffect(e.universal);if(!Object.hasOwn(EFFECTS,e.id)&&!(spell&&e.id==='spell:'+spell.slug)&&!(universal&&typeof e.id==='string'&&e.id.startsWith('universal:')))return [];return [{id:e.id,left:e.left,concentration:!!e.concentration,...(Number.isSafeInteger(e.startRound)&&e.startRound>0?{startRound:e.startRound}:{}),...(spell?{spell}:{}),...(universal?{universal}:{})}];})};}catch(e){return {round:1,effects:[]};}
     }
     function spellDurationRounds(duration){const m=String(duration||'').match(/(\d+)\s*(раунд|round|хвилин|минут|minute|годин|час|hour)/i);if(!m)return 0;const n=Number(m[1])*(/хвилин|минут|minute/i.test(m[2])?10:/годин|час|hour/i.test(m[2])?600:1);return Number.isInteger(n)&&n>0&&n<=14400?n:0;}
     function persistentProfile(slug,level){
@@ -2090,13 +2090,13 @@
     function gearStructuredButtons(a){return (a.v.abilities||[]).map((v,i)=>!v.enabled?'':'<div class="tm-weapon-card"><strong tabindex="0" title="'+esc([v.description,v.condition,v.duration].filter(Boolean).join('\n\n'))+'">'+esc(v.name)+'</strong>'+(v.conditional?'<button type="button" class="tm-rb" data-gear-id="'+esc(a.id)+'" data-gear-kind="toggle:'+i+'">'+(v.active?'Выключить':'Активировать')+'</button>':'')+spellQuickFacts(v)+['attack','damage','heal','info'].filter(k=>!v.spellSlug&&gearAbilityReady(v)&&(k==='info'||v[k])).map(k=>'<button type="button" class="tm-rb tm-gear-structured" data-gear-id="'+esc(a.id)+'" data-gear-kind="custom:'+i+':'+k+'">'+esc(({attack:'Попадание',damage:'Урон',heal:'Лечение',info:'Описание'})[k])+(v[k]?' · '+esc(v[k]):'')+'</button>').join('')+'</div>').join('');}
     function readEquipment(c){
         if(!renderCalculationContext||renderCalculationContext.character!==c||typeof structuredClone!=='function')return computeEquipment(c);
-        let dependencies;try{dependencies=renderStorageDependencies(c,[equipmentKey,featureEffectKey,featKey]);}catch(_){return computeEquipment(c);}
+        let dependencies;try{dependencies=renderStorageDependencies(c,[equipmentKey,featureEffectKey,featKey,effectKey]);}catch(_){return computeEquipment(c);}
         // Each consumer gets its own mutable equipment configuration for editor callbacks.
         return renderMemo(c,'equipment',dependencies,()=>computeEquipment(c),true);
     }
     function computeEquipment(c){let x={};try{x=JSON.parse(localStorage.getItem(equipmentKey(c))||'{}')||{};}catch(_){}const items=inventoryItems(c),ids=new Set(items.map(i=>i.eqId));const valid=k=>typeof k==='string'&&ids.has(k)?k:'';const config=Object.create(null);
         for(const i of items){const v=x.config?.[i.eqId]||{},a=ARMOR_CATALOG[itemReferenceSlug(i)]||({LA:'light',MA:'medium',HA:'heavy',S:'shield'}[i.data?.at]?{type:{LA:'light',MA:'medium',HA:'heavy',S:'shield'}[i.data.at],ac:i.data.ac}:{}),type=i.src==='custom'&&i.data?.at?(a.type||'none'):['light','medium','heavy','shield'].includes(v.type)?v.type:(a.type||'none');const mods={};for(const k of ['ac','attack','damage',...GEAR_EFFECT_KEYS,...Object.keys(STATS),...SKILLS.map(a=>a[0])])mods[k]=healthInt(v.mods?.[k],-20,20,0);config[i.eqId]={advancedMods:normalizeAdvancedMods(v.advancedMods),stackGroup:normalizeStackGroup(v.stackGroup),weight:Math.max(0,Math.min(100000,finiteNumber(v.weight,0))),knownWeight:!!v.knownWeight,bonus:healthInt(v.bonus,0,3,0),ac:i.src==='custom'&&i.data?.at?a.ac||0:healthInt(v.ac,0,30,0)||a.ac||0,type,two:!!v.two||weaponProperties(i.data).has('two-handed'),ammo:!!v.ammo,used:healthInt(v.used,0,999999,0),attuned:!!v.attuned,proficient:v.proficient!==false,versatile:weaponVersatile(i,v),grip:!!v.grip&&!!weaponVersatile(i,v),ammoId:valid(v.ammoId),style:['none','archery','dueling','twoWeapon'].includes(v.style)?v.style:'none',power:!!v.power,slot:Object.hasOwn(RPG_SLOTS,v.slot)?v.slot:unarmedWrapBonus(i)?'hands':'other',mods,statFloors:Object.fromEntries(Object.keys(STATS).map(k=>[k,healthInt(v.statFloors?.[k],0,30,0)])),note:String(v.note||'').slice(0,2000),abilityName:String(v.abilityName||'').slice(0,100),abilityFormula:safeRollFormula(v.abilityFormula||''),requiresAttunement:!!v.requiresAttunement,rarity:Object.hasOwn(GEAR_RARITIES,v.rarity)?v.rarity:'unknown',chargeMax:healthInt(v.chargeMax,0,100,0),charges:healthInt(v.charges,0,healthInt(v.chargeMax,0,100,0),0),skillRanks:Object.fromEntries(SKILLS.map(([k])=>[k,['full','double'].includes(v.skillRanks?.[k])?v.skillRanks[k]:'none'])),skillAdv:asArray(v.skillAdv).filter(k=>SKILLS.some(a=>a[0]===k)),skillDis:asArray(v.skillDis).filter(k=>SKILLS.some(a=>a[0]===k)),saveAdv:asArray(v.saveAdv).filter(k=>Object.hasOwn(STATS,k)),saveDis:asArray(v.saveDis).filter(k=>Object.hasOwn(STATS,k)),resistance:String(v.resistance||'').slice(0,300),immunity:String(v.immunity||'').slice(0,300),extraDamage:safeRollFormula(v.extraDamage||''),extraDamageType:String(v.extraDamageType||'').slice(0,80),abilities:normalizeGearAbilities(v.abilities)};}
-        const main=valid(x.main),off=valid(x.off),armor=valid(x.armor);return {enabled:!!x.enabled,main,off:main===off||config[main]?.two||config[main]?.grip?'':off,armor,extra:[...new Set(asArray(x.extra).filter(id=>ids.has(id)&&config[id]?.type==='none'&&!items.find(i=>i.eqId===id)?.data?.wpn))],config,featureEffects:characterFeatureEffects(c)};}
+        const main=valid(x.main),off=valid(x.off),armor=valid(x.armor);return {enabled:!!x.enabled,main,off:main===off||config[main]?.two||config[main]?.grip?'':off,armor,extra:[...new Set(asArray(x.extra).filter(id=>ids.has(id)&&config[id]?.type==='none'&&!items.find(i=>i.eqId===id)?.data?.wpn))],config,featureEffects:characterFeatureEffects(c).concat(readEffects(c).effects.filter(x=>x.universal).map(x=>({...x.universal.effect,id:x.id,name:x.universal.name})))};}
     function activeGear(e){return [...new Set([e.main,e.off,e.armor,...(e.extra||[])].filter(Boolean))].map(id=>e.config[id]).filter(v=>v&&(!v.requiresAttunement||v.attuned)).concat(e.featureEffects||[]);}
     function gearActions(c){const e=readEquipment(c);return inventoryItems(c).filter(i=>[e.main,e.off,e.armor,...e.extra].includes(i.eqId)).map(i=>({id:i.eqId,name:i.name,v:e.config[i.eqId],weapon:!!i.data?.wpn})).filter(a=>a.v&&(!a.v.requiresAttunement||a.v.attuned));}
     function gearSpellEntries(c){return gearActions(c).flatMap(item=>item.v.abilities.map((a,index)=>({item,a,index})).filter(x=>x.a.spellSlug&&gearAbilityReady(x.a)));}
@@ -2580,6 +2580,10 @@
     const LEGACY_FEATURE_LINKS={wind:['fighter','друге дихання'],uncanny:['rogue','неймовірне ухилення'],evasion:['rogue','ухилення'],'monk-evasion':['monk','ухилення'],flurry:['monk','шквал ударів'],patient:['monk','терплячий захист'],lay:['paladin','накладання рук'],'cunning-dash':['rogue','хитра дія'],'cunning-disengage':['rogue','хитра дія'],'cunning-hide':['rogue','хитра дія'],'step-dash':['monk','крок вітру'],'step-disengage':['monk','крок вітру']};
     function linkedFeatureRow(host,cls,name,edition){return [...host.querySelectorAll('[data-feature-class][data-feature-name]')].find(r=>r.dataset.featureClass===cls&&r.dataset.featureName===name&&(!edition||r.dataset.featureEdition===edition));}
     function legacyFeatureTarget(host,id){const link=LEGACY_FEATURE_LINKS[id];return link?linkedFeatureRow(host,...link,'2014'):undefined;}
+    function normalizeUniversalEffect(raw){
+        if(!raw||typeof raw.name!=='string'||!raw.name.trim()||!raw.effect)return null;
+        return {name:raw.name.slice(0,120),effect:normalizeFeatureEffect({...raw.effect,enabled:true,conditional:false,active:true})};
+    }
     function universalAbilityKey(c){return 'tm_universal_abilities_v1:'+resourceKey(c);}
     function readUniversalAbilities(c){try{const x=JSON.parse(localStorage.getItem(universalAbilityKey(c))||'{}');return x&&typeof x==='object'&&!Array.isArray(x)?x:{};}catch(_){return {};}}
     function universalAbilityEditor(c,id,name,base={},itemId='',abilityIndex=null){
@@ -2596,7 +2600,15 @@
         field('damageType','Тип урона',current.damageType||'',[['','Не указан'],...Object.entries(DAMAGE_TYPES)]);
         field('save','Спасбросок',current.save||'',[['','Нет'],...Object.entries(STATS)]);
         field('duration','Длительность (справочно)',current.duration||'');
-        field('concentration','Концентрация',current.concentration||'no',[['no','Нет'],['yes','Да (справочно)']]);
+        field('concentration','Концентрация',current.concentration||'no',[['no','Нет'],['yes','Да']]);
+        field('effectRounds','Механический эффект — длительность в раундах (0 = нет)',current.effectRounds||'0',null,true);
+        field('effectMods','Числовые бонусы (ac:2, speed:10)',current.effectMods||'');
+        const advanced=field('effectAdvanced','Расширенные модификаторы',current.effectAdvanced||'');mountModifierBuilder(advanced);
+        field('effectStack','Группа несовместимых бонусов',current.effectStack||'');
+        field('effectSkillAdv','Преимущество навыков (stealth, perception)',current.effectSkillAdv||'');
+        field('effectSkillDis','Помеха навыков',current.effectSkillDis||'');
+        field('effectSaveAdv','Преимущество спасбросков (dex, con)',current.effectSaveAdv||'');
+        field('effectSaveDis','Помеха спасбросков',current.effectSaveDis||'');
         field('limit','Лимит',current.limit||'none',[['none','Без лимита'],['turn','За ход'],['round','За раунд'],['short','До короткого отдыха'],['long','До длительного отдыха']]);
         field('maxUses','Максимум применений',current.maxUses||'1',null,true);
         field('costSource','Источник расхода',current.costSource||'',[['','Без расхода'],...(itemId?[['item','Заряды предмета']]:[]),...readResources(c).map(r=>['resource:'+r.id,r.name+' ('+(r.max-r.used)+'/'+r.max+')'])]);
@@ -2604,7 +2616,7 @@
         const controls=el('div');controls.style.cssText='display:flex;gap:8px;flex-wrap:wrap';const save=el('button','Сохранить'),cancel=el('button','Отмена'),remove=el('button','Удалить настройку');save.type='submit';cancel.type=remove.type='button';cancel.onclick=()=>dialog.close();
         remove.onclick=()=>{if(!confirm('Удалить универсальную настройку?'))return;const all=readUniversalAbilities(c);delete all[id];localStorage.setItem(universalAbilityKey(c),JSON.stringify(all));dialog.close();renderDrawer();};
         controls.append(save,cancel,remove);form.append(controls);
-        form.onsubmit=ev=>{ev.preventDefault();const next=Object.fromEntries(Object.entries(fields).map(([k,n])=>[k,n.value.trim()]));for(const k of ['attack','damage','heal','temp','dc','condition','maxUses','cost'])if(next[k]&&!validFormula(next[k]))return alert('Некорректная формула: '+k);if(next.limit!=='none'&&!next.maxUses||next.costSource&&!next.cost)return alert('Укажите лимит или стоимость');const all=readUniversalAbilities(c);all[id]=next;try{localStorage.setItem(universalAbilityKey(c),JSON.stringify(all));dialog.close();renderDrawer();}catch(e){alert(e.message);}};
+        form.onsubmit=ev=>{ev.preventDefault();const next=Object.fromEntries(Object.entries(fields).map(([k,n])=>[k,n.value.trim()]));for(const k of ['attack','damage','heal','temp','dc','condition','maxUses','cost','effectRounds'])if(next[k]&&!validFormula(next[k]))return alert('Некорректная формула: '+k);if(next.limit!=='none'&&!next.maxUses||next.costSource&&!next.cost)return alert('Укажите лимит или стоимость');if(!parseConditionalMods(next.effectMods)||!parseAdvancedMods(next.effectAdvanced))return alert('Некорректные модификаторы эффекта');const skills=new Set(SKILLS.map(x=>x[0])),stats=new Set(Object.keys(STATS));for(const [k,allowed] of [['effectSkillAdv',skills],['effectSkillDis',skills],['effectSaveAdv',stats],['effectSaveDis',stats]])if(next[k].split(',').map(x=>x.trim()).filter(Boolean).some(x=>!allowed.has(x)))return alert('Неизвестный навык или характеристика: '+k);const all=readUniversalAbilities(c);all[id]=next;try{localStorage.setItem(universalAbilityKey(c),JSON.stringify(all));dialog.close();renderDrawer();}catch(e){alert(e.message);}};
         dialog.addEventListener('close',()=>dialog.remove());document.body.append(dialog);dialog.showModal();
     }
     function applyUniversalAbility(c,id,name,itemId='',abilityIndex=null){
@@ -2619,7 +2631,17 @@
             let cmd='&{template:default} {{name='+chatSpellText(name,120)+'}}';
             for(const [k,label] of [['attack','Попадание'],['damage','Урон'+(DAMAGE_TYPES[a.damageType]?' · '+DAMAGE_TYPES[a.damageType]:'')],['heal','Лечение'],['temp','Временные HP']])if(a[k]){const f=compileFormula(a[k],vars);cmd+=' {{'+label+'=[['+f+']]}}';details.push(a[k]+' → '+f);}
             if(a.save||a.dc){const dc=a.dc?componentNumber(a.dc,vars,'Сложность'):null;cmd+=spellChatField('Спасбросок',[STATS[a.save],dc===null?'':'Сл '+dc].filter(Boolean).join(' · '));}
-            if(a.duration)cmd+=spellChatField('Длительность',a.duration);if(a.concentration==='yes')cmd+=spellChatField('Концентрация','Да — отслеживается вручную');if(a.description)cmd+=spellChatField('Описание',a.description,1400);
+            const rounds=a.effectRounds?componentNumber(a.effectRounds,vars,'Длительность эффекта'):0;
+            if(rounds){
+                const mods=parseConditionalMods(a.effectMods||''),advancedMods=parseAdvancedMods(a.effectAdvanced||'');if(!mods||!advancedMods)throw Error('Некорректные модификаторы эффекта');
+                const list=k=>String(a[k]||'').split(',').map(x=>x.trim()).filter(Boolean);
+                const universal=normalizeUniversalEffect({name,effect:{mods,advancedMods,stackGroup:a.effectStack,skillAdv:list('effectSkillAdv'),skillDis:list('effectSkillDis'),saveAdv:list('effectSaveAdv'),saveDis:list('effectSaveDis')}});
+                const state=readEffects(c),effectId='universal:'+id,concentration=a.concentration==='yes';
+                if(concentration&&state.effects.some(x=>x.concentration&&x.id!==effectId)&&!confirm('Завершить предыдущую концентрацию и начать новую?'))return;
+                entries.push([effectKey(c),{...state,effects:[...state.effects.filter(x=>x.id!==effectId&&(!concentration||!x.concentration)),{id:effectId,left:rounds,startRound:state.round,concentration,universal}]}]);
+                cmd+=spellChatField('Механический эффект',rounds+' раундов · '+[conditionalModsText(mods),advancedModsText(advancedMods)].filter(Boolean).join(' · '));expenses.push('Активировать эффект на '+rounds+' р.');
+            }
+            if(a.duration)cmd+=spellChatField('Длительность',a.duration);if(a.concentration==='yes')cmd+=spellChatField('Концентрация',rounds?'Да — активный эффект':'Да — отслеживается вручную');if(a.description)cmd+=spellChatField('Описание',a.description,1400);
             if(details.length)cmd+=spellChatField('Расчёт',details.join(' · '),700);if(expenses.length)cmd+=spellChatField('Расход',expenses.join(' · '),400);
             if(!confirm('Применить '+name+'?'+(expenses.length?'\n'+expenses.join('\n'):'')))return;
             const prior=combatTransaction,old=journalContext,tx={entries,sent:false};combatTransaction=tx;journalContext={name,groupName:name,groupKey:'universal:'+id,record:true,phase:'ability'};
@@ -3009,7 +3031,7 @@
         const {d,latest,center}=ctx,archive=center.querySelector('#tm-battle-archive');if(!archive)return false;
         const scroll=d.scrollTop;if(!archive.hidden)mountBattleArchive(archive,latest);d.scrollTop=scroll;return true;
     }
-    function combatChange(c,kind,delta){healthEpoch=journalUUID();const round=kind==='round',key=round?effectKey(c):turnKey(c),field=round?'round':'turn',current=round?readEffects(c):readTurn(c);try{saveRestChanges([[key,{...current,[field]:Math.max(1,Math.min(999999,current[field]+delta))}]]);updateCombatUI(round?['round',c]:['full']);}catch(e){alert('Не удалось сохранить: '+e.message);}}
+    function combatChange(c,kind,delta){healthEpoch=journalUUID();const round=kind==='round',key=round?effectKey(c):turnKey(c),field=round?'round':'turn',current=round?readEffects(c):readTurn(c);try{const next={...current,[field]:Math.max(1,Math.min(999999,current[field]+delta))};if(round&&next.round>current.round)next.effects=current.effects.map(e=>e.universal?{...e,left:e.left-(next.round-current.round)}:e).filter(e=>e.left>0);saveRestChanges([[key,next]]);if(round&&current.effects.some(e=>e.universal))renderDrawer();else updateCombatUI(round?['round',c]:['full']);}catch(e){alert('Не удалось сохранить: '+e.message);}}
     function combatStep(c,kind){combatChange(c,kind,1);}
     function combatUndo(c,kind){combatChange(c,kind,-1);}
     function combatSetNumber(c,kind){const round=kind==='round',current=round?readEffects(c):readTurn(c),field=round?'round':'turn';const n=quickCombatNumber('Номер '+(round?'раунда':'хода'),current[field],1,999999);if(n!==null)combatChange(c,kind,n-current[field]);}
