@@ -1,3 +1,12 @@
+## v20.1
+
+- Restore interactive ability, skill, saving throw, initiative and hit-die buttons in the character sheet.
+- Show all skills by default for new preferences; preserve saved filter settings.
+- Expose quick dice, custom formulas, tool checks and concentration saves in the sheet and combat views.
+- Add an optional situational numeric bonus for checks and saves; raw dice remain unmodified.
+- Keep weapon and damage/attack spell controls in the combat dashboard; retain non-attack/non-damage spell application and reference controls in the sheet.
+- Preserve HP presentation and existing Roll20 bridge handlers.
+
 # Changelog
 
 ## 20.0
