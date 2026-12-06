@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      25.6
-// @description  v25.6: independent reversible round action marks
+// @version      25.7
+// @description  v25.7: streamline combat health and remove duplicate dice panel
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -1504,10 +1504,10 @@
         let select;
         function draw(){host.replaceChildren();if(!s){host.append(btn('Настроить HP',setup));return;}
             const summary=el('div');summary.className='tm-health-summary';const hp=el('b','HP '+s.hp+'/'+s.max),meter=el('div'),fill=el('i');meter.className='tm-hp-meter';fill.style.width=Math.max(0,Math.min(100,s.hp/Math.max(1,s.max)*100))+'%';fill.style.background=healthPresentation(s)?.tone||'#a1a1aa';hp.style.color=healthPresentation(s)?.tone||'#a1a1aa';meter.append(fill);summary.append(hp,meter,el('small','Временные HP '+s.temp+(s.dead?' • МЁРТВ':s.hp===0?(s.success>=3?' • стабилен':' • без сознания'):'')));host.append(summary);
-            select=el('select');for(const [v,t] of [['normal','Обычный урон'],['resist','Сопротивление'],['vulnerable','Уязвимость'],['immune','Иммунитет']]){const o=el('option',t);o.value=v;select.append(o);}
+            select=el('select');select.className='tm-health-damage-mode';for(const [v,t] of [['normal','Обычный урон'],['resist','Сопротивление'],['vulnerable','Уязвимость'],['immune','Иммунитет']]){const o=el('option',t);o.value=v;select.append(o);}
             host.append(select,btn('Получить урон',damage,s.dead),btn('Лечение',()=>{const n=ask('Лечение',1,1);if(n!==null){try{if(changeHealth(getState().activeChar||c,'heal',n))renderAfterHealth();}catch(e){alert(e.message);}}},s.dead),btn('Временные HP',()=>{const n=ask('Новые временные HP',s.temp);if(n!==null&&(n>=s.temp||confirm('Заменить текущие временные HP меньшим значением?')))commit({...s,temp:n});},s.dead),btn('Настроить HP / вручную восстановить',setup));
             if(s.hp===0&&!s.dead){host.append(el('div','Спасброски смерти: '+s.success+'/3 успеха, '+s.failure+'/3 провала'),btn('Бросок смерти в Roll20',()=>sendRoll('Спасбросок: от смерти','',''),s.success>=3),btn('Ввести результат',()=>{const n=ask('Натуральный d20 (1–20)',10,1,20);if(n===null)return;let result=n;if(n!==1&&n!==20){const ok=confirm('Итог спасброска с бонусами ≥ 10?');result=ok?10:2;}commit(deathSave(s,result));},s.success>=3));}
-            mountTypedDamage(host,c); host.append(el('small','Тип защиты выбирается для каждого отдельного вида урона. Результат концентрации вводится вручную. Отдых — в отдельном разделе.')); const restHost=document.getElementById('tm-rest');if(restHost)mountRest(restHost,c);
+            const restHost=document.getElementById('tm-rest');if(restHost)mountRest(restHost,c);
         }draw();
     }
     function mountEffects(host,c,embedded=false) {
@@ -2997,7 +2997,8 @@
         const tip='Базовый максимум: '+after.baseMax+'\nВременные HP: '+after.temp+'\n'+gearSources(latest,gear,'hpmax');
         cell.title=tip;if(cell.dataset.tmTooltip!==undefined)addSheetHint(cell,tip);
         mountHealth(host,ctx.c);
-        for(const b of host.querySelectorAll('button'))if(/^(Получить урон|Лечение|Настроить HP)$/.test(b.textContent.trim()))b.style.setProperty('display','none','important');
+        for(const b of host.querySelectorAll('button'))if(/^(Получить урон|Лечение|Настроить HP|Настроить HP \/ вручную восстановить)$/.test(b.textContent.trim()))b.style.setProperty('display','none','important');
+        host.querySelector('.tm-health-damage-mode')?.style.setProperty('display','none','important');
         host.querySelector('.tm-health-summary')?.style.setProperty('display','none','important');
         [...host.querySelectorAll('select')].forEach((n,i)=>{if([...n.options].some(o=>o.value===selects[i]))n.value=selects[i];});
         d.scrollTop=scroll;return true;
@@ -4175,10 +4176,9 @@
             const checks=details('sheet-checks','🎯 Проверки, навыки и спасброски');const grid=document.createElement('div');grid.className='tm-sheet-check-grid';checks.append(grid);
             for(const source of combatRolls){const b=source.cloneNode(true);b.removeAttribute('id');b.onclick=()=>invokeRollAction(source);grid.append(b);}
             const checkHost=d.querySelector('#tm-checks');if(checkHost)checks.append(checkHost);
-            const dice=details('free-dice','🎲 Кубики и произвольные броски');const diceSource=sec('dice');if(diceSource)dice.append(diceSource);
-            const health=details('health-detail','❤️ Особые изменения HP и отдых');
+            const health=details('health-detail','❤️ Временные HP, спасброски смерти и отдых');
             const healthSource=d.querySelector('#tm-health'),rest=d.querySelector('#tm-rest');
-            if(healthSource){for(const b of healthSource.querySelectorAll('button'))if(/^(Получить урон|Лечение|Настроить HP)$/.test(b.textContent.trim()))hide(b);hide(healthSource.querySelector('.tm-health-summary'));health.append(healthSource);}
+            if(healthSource){for(const b of healthSource.querySelectorAll('button'))if(/^(Получить урон|Лечение|Настроить HP|Настроить HP \/ вручную восстановить)$/.test(b.textContent.trim()))hide(b);hide(healthSource.querySelector('.tm-health-summary'));hide(healthSource.querySelector('.tm-health-damage-mode'));health.append(healthSource);}
             if(rest)health.append(rest);
             const movement=details('movement-detail','👣 Перемещение и дополнительные действия');const turn=d.querySelector('#tm-turn');
             if(turn){for(const b of turn.querySelectorAll('button'))if(/^(Авторасход действий:|Действие —|Бонусное действие —|Реакция —|Ход [−+]|Номер хода|Sneak Attack —|Чужой ход:)/.test(b.textContent.trim()))hide(b);turn.querySelectorAll(':scope > div').forEach(n=>{if(n.textContent.startsWith('Ход персонажа'))hide(n);});movement.append(turn);}
