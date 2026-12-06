@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      22.5
-// @description  v22.5: persistent dynamic feature cards
+// @version      22.6
+// @description  v22.6: dynamic subclass attacks and modes
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -3182,7 +3182,7 @@
         const e=readEquipment(c),worn=new Set([e.main,e.off,e.armor,...e.extra].filter(Boolean));
         return inventoryItems(c).filter(i=>worn.has(i.eqId)&&(!e.config[i.eqId]?.requiresAttunement||e.config[i.eqId]?.attuned)).map(i=>({name:i.name,bonus:unarmedWrapBonus(i)})).filter(i=>i.bonus>0).sort((a,b)=>b.bonus-a.bonus)[0]||{name:'',bonus:0};
     }
-    function grantedAttackProfiles(c,stats){
+    function armorAttackProfiles(c,stats){
         const g=collectCharacterFeatures(c,stats.classes).find(x=>x.type==='Подкласс'&&/artificer-.*-armorer-/.test(x.id)&&x.lvl>=3);
         if(!g)return [];
         const modern=g.edition==='2024',high=modern&&g.lvl>=15,bonus=modern&&g.lvl>=9?1:0;
@@ -3193,30 +3193,54 @@
         if(modern)rows.push({id:'dreadnaught',name:'Force Demolisher',model:'Дредноут',kind:'melee',dice:high?'2d6':'1d10',type:'Силовой',note:'Досягаемость 10 фт. При попадании по цели минимум на один размер меньше можно притянуть или оттолкнуть её на 10 фт.'});
         return rows.map(row=>({...row,bonus,level:g.lvl,edition:g.edition}));
     }
+    function grantedAttackProfiles(c,stats){
+        const rows=armorAttackProfiles(c,stats).map(p=>({...p,family:'armorer',abilities:p.kind==='ranged'?['int','dex']:['int','str'],types:['weapon','action','passive',...(p.id==='guardian'&&p.edition==='2014'?['bonus']:[])]}));
+        for(const g of collectCharacterFeatures(c,stats.classes).filter(x=>x.type==='Подкласс'&&x.lvl>=3)){
+            const add=(family,profiles)=>rows.push(...profiles.map(p=>({bonus:0,level:g.lvl,edition:g.edition,family,...p})));
+            if(/-soulknife-/.test(g.id)){
+                const modern=g.edition==='2024',range=modern?'60/120 фт.':'60 фт., без дальней дистанции';
+                add('soulknife',[false,true].flatMap(secondary=>['melee','ranged'].map(kind=>({id:'psychic-'+(secondary?'bonus':'main')+'-'+kind,name:'Психічний клинок',model:(secondary?'Второй клинок':'Основной клинок')+' · '+(kind==='melee'?'ближний бой':'метание'),kind,dice:secondary?'1d4':'1d6',type:'Психический',abilities:['dex','str'],single:true,types:['weapon',secondary?'bonus':'action',...(!secondary&&modern&&kind==='melee'?['reaction']:[])],note:(secondary?'Бонусная атака после атаки психическим клинком; нужна другая свободная рука.':'Нужна свободная рука. Подходит для скрытой атаки при выполнении её условий.')+' '+(kind==='ranged'?'Дистанция '+range+'. ':'')+(modern?'Мастерство Vex (учитывается вручную).':'')}))));
+            }
+            if(/-beast-tce$/.test(g.id)){
+                add('beast',[
+                    {id:'beast-bite',name:'Укус',model:'Укус',kind:'melee',dice:'1d8',type:'Колющий',note:'В ярости: при попадании, если HP ниже половины максимума, можно восстановить HP в размере бонуса владения один раз за свой ход.',utility:'bite'},
+                    {id:'beast-claws',name:'Когти',model:'Когти',kind:'melee',dice:'1d6',type:'Рубящий',note:'В ярости: при атаке когтями в составе действия Атака можно выполнить ещё одну атаку когтями один раз за ход.'},
+                    {id:'beast-tail',name:'Хвост',model:'Хвост',kind:'melee',dice:'1d8',type:'Колющий',note:'В ярости: досягаемость 10 фт.; реакция на попадание видимого существа в пределах 10 фт. — бросок 1d8 к КД против этой атаки.',utility:'tail'}
+                ].map(p=>({...p,abilities:['str'],types:['weapon','action',...(p.utility==='tail'?['reaction']:[])],note:p.note+(g.lvl>=6?' Природное оружие считается магическим для преодоления сопротивления.':'')})));
+            }
+            if(/-astral-self-tce$/.test(g.id)){
+                const arts=monkArtsState(c,readEquipment(c),stats.classes),die=arts.die||4;
+                add('astral',[{id:'astral-arms',name:'Руки астрального Я',model:'Астральные руки',kind:'melee',dice:'1d'+die,type:'Силовой',abilities:['wis','dex','str'],types:['weapon','action','bonus'],utility:'astral',extra:g.lvl>=11?'1d'+die:'',note:'При активных руках: безоружные удары, дополнительная досягаемость 5 фт. на своём ходу. При призыве — бонусное действие, 1 ки, спасбросок ЛОВ в пределах 10 фт.; урон 2 кости боевых искусств.'+(arts.active?'':' Проверьте условия боевых искусств: '+arts.reason+'.')+(g.lvl>=11?' Дополнительная кость урона один раз за ход при активном теле.':'')}]);
+            }
+        }
+        return rows;
+    }
     function grantedAttackCalculation(c,stats,row,card){
-        const fallback=row.kind==='ranged'?'dex':'str',stat=card?.querySelector('[data-granted-stat]')?.value===fallback?fallback:'int';
+        const abilities=row.abilities||['int',row.kind==='ranged'?'dex':'str'],selected=card?.querySelector('[data-granted-stat]')?.value,stat=abilities.includes(selected)?selected:abilities[0];
         const raw=Number(card?.querySelector('[data-granted-bonus]')?.value||0),manual=Number.isInteger(raw)?Math.max(-20,Math.min(20,raw)):0;
         const gear=stats.gearBonuses||{},attackGear=Number(gear.attack)||0,damageGear=Number(gear.damage)||0;
-        const parts=[[STATS[stat],stats.mods[stat]],['Бонус владения',stats.pb],['Улучшенный арсенал',row.bonus],['Доп. бонус оружия',manual],['Экипировка',attackGear]];
-        return {parts,attack:parts.reduce((n,x)=>n+x[1],0),damage:row.dice+fmt(stats.mods[stat]+row.bonus+manual+damageGear),detail:rollDetail(['Базовый урон: '+row.dice,STATS[stat]+' '+fmt(stats.mods[stat]),'Улучшенный арсенал '+fmt(row.bonus),'Доп. бонус оружия '+fmt(manual),'Экипировка '+fmt(damageGear)])};
+        const parts=[[STATS[stat],stats.mods[stat]],['Бонус владения',stats.pb],['Бонус особенности',row.bonus],['Доп. бонус оружия',manual],['Экипировка',attackGear]];
+        return {parts,attack:parts.reduce((n,x)=>n+x[1],0),damage:row.dice+fmt(stats.mods[stat]+row.bonus+manual+damageGear),detail:rollDetail(['Базовый урон: '+row.dice,STATS[stat]+' '+fmt(stats.mods[stat]),'Бонус особенности '+fmt(row.bonus),'Доп. бонус оружия '+fmt(manual),'Экипировка '+fmt(damageGear)])};
     }
     function dynamicFeatureKey(c,id){return 'tm_dynamic_feature_v1:'+JSON.stringify([resourceKey(c),id]);}
     function dynamicFeatureState(c,id){try{return JSON.parse(localStorage.getItem(dynamicFeatureKey(c,id))||'{}')||{};}catch(_){return {};}}
     function mountGrantedFeature(row,c,g,f){
-        if(!/artificer-.*-armorer-/.test(g.id)||featureNormalize(f.name)!=='арканний обладунок')return;
-        const profiles=grantedAttackProfiles(c,calcStats(c));if(!profiles.length)return;
-        const state=dynamicFeatureState(c,f.id),p=profiles.find(x=>x.id===state.model)||profiles[0],fallback=p.kind==='ranged'?'dex':'str',prefs=state[p.id]||{};
+        const name=featureNormalize(f.name),family=/-armorer-/.test(g.id)&&name==='арканний обладунок'?'armorer':/-soulknife-/.test(g.id)&&name==='психічні клинки'?'soulknife':/-beast-tce$/.test(g.id)&&name==='форма звіра'?'beast':/-astral-self-tce$/.test(g.id)&&name==='руки астрального я'?'astral':'';if(!family)return;
+        const profiles=grantedAttackProfiles(c,calcStats(c)).filter(x=>x.family===family);if(!profiles.length)return;
+        const state=dynamicFeatureState(c,f.id),p=profiles.find(x=>x.id===state.model)||profiles[0],prefs=state[p.id]||{};
         row.classList.add('tm-granted-card');row.dataset.grantedId=p.id;
-        row.dataset.actionTypes='weapon action passive'+(p.id==='guardian'&&p.edition==='2014'?' bonus':'');
+        row.dataset.actionTypes=p.types.join(' ');
         const panel=document.createElement('div');panel.className='tm-dynamic-feature';
-        const tags=document.createElement('div');tags.className='tm-spell-tags';tags.textContent=['Оружие',p.kind==='ranged'?'Дальний бой':'Ближний бой','Действие: атака','Пассивное',...(p.id==='guardian'&&p.edition==='2014'?['Бонусное действие']:[])].join(' · ');row.append(tags);
-        panel.innerHTML='<label>Модель обладунку <select data-dynamic-model>'+profiles.map(x=>'<option value="'+x.id+'"'+(x.id===p.id?' selected':'')+'>'+esc(x.model)+'</option>').join('')+'</select></label><div><b>'+esc(p.name)+'</b> · '+esc(p.type)+'</div><small>'+esc(p.note)+'</small><div><label>Характеристика <select data-granted-stat><option value="int">Интеллект</option><option value="'+fallback+'">'+STATS[fallback]+'</option></select></label> <label>Доп. бонус <input data-granted-bonus type="number" min="-20" max="20" step="1" style="width:55px"></label></div><div class="tm-weapon-actions"><button type="button" class="tm-rb" data-granted-roll="attack">🎯 Попадание</button><button type="button" class="tm-rb" data-granted-roll="damage">🎲 Урон</button>'+(p.extra?'<button type="button" class="tm-rb" data-granted-roll="extra">Доп. урон</button>':'')+'</div>';
+        const tags=document.createElement('div');tags.className='tm-spell-tags';tags.textContent=[family==='astral'?'Безоружный удар':'Оружие',p.kind==='ranged'?'Дальний бой':'Ближний бой',...p.types.filter(x=>x!=='weapon').map(x=>({action:'Действие: атака',bonus:'Бонусное действие',reaction:'Реакция',passive:'Пассивное'})[x])].join(' · ');row.append(tags);
+        panel.innerHTML='<label>'+ (family==='armorer'?'Модель обладунку':'Вариант атаки')+' <select data-dynamic-model>'+profiles.map(x=>'<option value="'+x.id+'"'+(x.id===p.id?' selected':'')+'>'+esc(x.model)+'</option>').join('')+'</select></label><div><b>'+esc(p.name)+'</b> · '+esc(p.type)+'</div><small>'+esc(p.note)+'</small><div><label>Характеристика <select data-granted-stat>'+p.abilities.map(k=>'<option value="'+k+'">'+esc(STATS[k])+'</option>').join('')+'</select></label> <label>Доп. бонус <input data-granted-bonus type="number" min="-20" max="20" step="1" style="width:55px"></label></div><div class="tm-weapon-actions"><button type="button" class="tm-rb" data-granted-roll="attack">🎯 Попадание</button><button type="button" class="tm-rb" data-granted-roll="damage">🎲 Урон</button>'+(p.extra?'<button type="button" class="tm-rb" data-granted-roll="extra">Доп. урон</button>':'')+'</div>';
         row.append(panel);
         const model=panel.querySelector('[data-dynamic-model]'),stat=panel.querySelector('[data-granted-stat]'),bonus=panel.querySelector('[data-granted-bonus]');
-        stat.value=prefs.stat===fallback?fallback:'int';bonus.value=String(Math.max(-20,Math.min(20,Number(prefs.bonus)||0)));
+        stat.value=p.abilities.includes(prefs.stat)?prefs.stat:p.abilities[0];bonus.value=String(Math.max(-20,Math.min(20,Number(prefs.bonus)||0)));
         const save=()=>{state.model=model.value;state[p.id]={stat:stat.value,bonus:Number(bonus.value)||0};try{localStorage.setItem(dynamicFeatureKey(c,f.id),JSON.stringify(state));}catch(e){alert('Не удалось сохранить модель: '+e.message);return;}renderDrawer();};
         for(const n of [model,stat,bonus])n.addEventListener('change',save);
         for(const b of panel.querySelectorAll('[data-granted-roll]'))b.onclick=()=>rollGrantedFeature(c,row,b.dataset.grantedRoll);
+        if(p.utility){const b=document.createElement('button');b.type='button';b.className='tm-rb';b.textContent=p.utility==='tail'?'Реакция · +1d8 КД':p.utility==='bite'?'Лечение · '+calcStats(c).pb+' HP':'Призыв рук · 2d'+monkArtsState(c,readEquipment(c),calcStats(c).classes).die;b.onclick=()=>{const st=calcStats(c),die=monkArtsState(c,readEquipment(c),st.classes).die;let cmd='&{template:default} {{name='+safeRollText(p.name)+'}}';if(p.utility==='tail')cmd+=' {{Бонус КД=[[1d8]]}}';else if(p.utility==='bite')cmd+=spellChatField('Лечение',String(st.pb)+' HP (при выполнении условий)');else cmd+=' {{Урон=[[2d'+die+']]}}'+spellChatField('Спасбросок','Ловкость · Сл '+(8+st.pb+st.mods.wis));pushRoll(cmd,p.name,'feature');};panel.append(b);}
+        if(family!=='armorer')return;
         const note=document.createElement('div');
         note.textContent=p.id==='guardian'?(p.edition==='2014'?'Захисне поле: бонусное действие, временные HP = уровень изобретателя; число применений = бонус владения.':'Защитные свойства модели — см. описание подкласса.'):p.id==='infiltrator'?'Пассивно: скорость +5 фт.; преимущество Скрытности, с учётом помехи доспеха.':'Особые свойства модели — см. описание подкласса.';
         panel.append(note);
@@ -3224,13 +3248,13 @@
     function rollGrantedFeature(c,card,kind){
         const stats=calcStats(c),row=grantedAttackProfiles(c,stats).find(x=>x.id===card?.dataset.grantedId);if(!row)return;
         const p=grantedAttackCalculation(c,stats,row,card),attack=kind==='attack',extra=kind==='extra',phase=attack?'attack':'damage';
-        const count=extra?1:Math.max(1,Math.min(4,Math.floor(Number(document.getElementById('tm-attack-count')?.value)||1)));
+        const count=extra||row.single?1:Math.max(1,Math.min(4,Math.floor(Number(document.getElementById('tm-attack-count')?.value)||1)));
         const critical=!attack&&!!document.getElementById('tm-critical')?.checked,r=spellAttackFormula(c,p.attack,document.getElementById('tm-roll-mode')?.value||rollMode,row.kind),base=extra?row.extra:p.damage;
         const formula=attack?r.formula:critical?doubleDamageDice(base):base,field=attack?'Атака':'Урон · '+row.type,title=row.name+' · '+(attack?'попадание':extra?'доп. урон':'урон')+(critical?' (крит.)':'');
         let cmd='&{template:default} {{name='+safeRollText(c.charName||'Герой')+': '+safeRollText(title)+'}}';
         for(let i=1;i<=count;i++)cmd+=' {{'+field+(count>1?' '+i:'')+'=[['+formula+']]}}';
         cmd+=spellChatField('Расчёт',attack?attackDetail(c,r,p.parts,row.kind):extra?'Дополнительная кость '+row.extra:p.detail)+spellChatField('Особенность',row.note);
-        const old=journalContext;journalContext={name:title,groupName:row.name,groupKey:'granted:armorer:'+row.id,phase};try{return pushRoll(cmd,title,phase);}finally{journalContext=old;}
+        const old=journalContext;journalContext={name:title,groupName:row.name,groupKey:'granted:'+row.family+':'+row.id,phase};try{return pushRoll(cmd,title,phase);}finally{journalContext=old;}
     }
     function unarmedProfile(c,stats,monkMode=false){
         const monk=stats.classes.find(cl=>cl.key==='monk');
@@ -3572,7 +3596,7 @@
         const wpns = equip.filter(i => i?.data?.wpn && (!eq.enabled || i.eqId===eq.main || i.eqId===eq.off));
         const rogueCls = classes.find(cl => cl.key === 'rogue');
         const fighterCls = classes.find(cl => cl.key === 'fighter');
-        const attackCount = Math.max(extraAttackCount(classes),grantedAttackProfiles(activeChar,{classes}).some(p=>p.level>=5)?2:1);
+        const attackCount = Math.max(extraAttackCount(classes),armorAttackProfiles(activeChar,{classes}).some(p=>p.level>=5)?2:1);
         {
             h += '<div style="display:flex;flex-direction:column;gap:4px">';
             h += '<label style="font-size:11px">Количество атак: <select id="tm-attack-count" style="background:#27272a;color:#fff">'+Array.from({length:4},(_,i)=>'<option value="'+(i+1)+'">'+(i+1)+'</option>').join('')+'</select> (Extra Attack: '+attackCount+'; вручную для подклассов)</label>';
@@ -3833,7 +3857,7 @@
                 const p=grantedAttackCalculation(activeChar,stats,row,card);
                 for(const b of card.querySelectorAll('[data-granted-roll]')){
                     const kind=b.dataset.grantedRoll,attack=kind==='attack',extra=kind==='extra',r=spellAttackFormula(activeChar,p.attack,modeSelect?.value||rollMode,row.kind),base=extra?row.extra:p.damage,f=attack?r.formula:crit?doubleDamageDice(base):base;
-                    b.textContent=(attack?'🎯 Попадание · ':extra?'Доп. урон · ':'🎲 Урон · ')+(!extra&&count>1?count+' × ('+f+')':f);
+                    b.textContent=(attack?'🎯 Попадание · ':extra?'Доп. урон · ':'🎲 Урон · ')+(!extra&&!row.single&&count>1?count+' × ('+f+')':f);
                     addSheetHint(b,(attack?attackDetail(activeChar,r,p.parts,row.kind):extra?row.note:p.detail)+'\nФормула: '+f);
                 }
             }
@@ -3900,18 +3924,7 @@
             }
             if (b.dataset.ct) {  let f = safeRollFormula(b.dataset.ce); if(f&&String(b.dataset.ct).startsWith('Спасбросок от смерти')) return sendRoll('Спасбросок: от смерти','',' {{Сл=10}}'); if (!f) return alert('Некорректная формула броска.'); const criticalDice = b.dataset.critDice === '1' && !!document.getElementById('tm-critical')?.checked; if (criticalDice) f = doubleDamageDice(f); const label = safeRollText(b.dataset.ct) + (criticalDice ? ' (крит.)' : ''); return pushRoll('&{template:default} {{name=' + safeRollText(activeChar.charName||'Герой') + ': ' + label + '}} {{Результат=[[' + f + ']]}}', label + ' (' + f + ')'); }
             if (b.dataset.use) return pushRoll('&{template:default} {{name=' + safeRollText(activeChar.charName||'Герой') + '}} {{Эффект=' + safeRollText(b.dataset.use) + '}}', b.dataset.use);
-            if(b.dataset.grantedRoll){
-                const card=b.closest('.tm-granted-card'),stats=calcStats(activeChar),row=grantedAttackProfiles(activeChar,stats).find(x=>x.id===card?.dataset.grantedId);if(!row)return;
-                const p=grantedAttackCalculation(activeChar,stats,row,card),kind=b.dataset.grantedRoll,attack=kind==='attack',extra=kind==='extra',phase=attack?'attack':'damage';
-                const count=extra?1:Math.max(1,Math.min(4,Math.floor(Number(document.getElementById('tm-attack-count')?.value)||1)));
-                const critical=!attack&&!!document.getElementById('tm-critical')?.checked,r=spellAttackFormula(activeChar,p.attack,document.getElementById('tm-roll-mode')?.value||rollMode,row.kind),base=extra?row.extra:p.damage;
-                const f=attack?r.formula:critical?doubleDamageDice(base):base,field=attack?'Атака':'Урон · '+row.type,title=row.name+' · '+(attack?'попадание':extra?'доп. урон':'урон')+(critical?' (крит.)':'');
-                let cmd='&{template:default} {{name='+safeRollText(activeChar.charName||'Герой')+': '+safeRollText(title)+'}}';
-                for(let i=1;i<=count;i++)cmd+=' {{'+field+(count>1?' '+i:'')+'=[['+f+']]}}';
-                cmd+=spellChatField('Расчёт',attack?attackDetail(activeChar,r,p.parts,row.kind):extra?'Дополнительная кость '+row.extra:p.detail)+spellChatField('Особенность',row.note);
-                const old=journalContext;journalContext={name:title,groupName:row.name,groupKey:'granted:armorer:'+row.id,phase};
-                try{return pushRoll(cmd,title,phase);}finally{journalContext=old;}
-            }
+            if(b.dataset.grantedRoll)return rollGrantedFeature(activeChar,b.closest('.tm-granted-card'),b.dataset.grantedRoll);
             if(b.dataset.unarmedRoll){
                 const monkMode=b.dataset.unarmedMode==='monk';
                 const p=unarmedProfile(activeChar,calcStats(activeChar),monkMode);
