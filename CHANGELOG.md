@@ -1,3 +1,11 @@
+## v22.9
+
+- Add persistent inventory weapon selection to Hex Warrior, Battle Ready and Pact of the Blade feature controls.
+- Reuse existing weapon profiles for optional Charisma or Intelligence attacks, without editing inventory items or changing the normal weapon roll path.
+- Add Hexblade Curse, bonus damage, healing, Armor of Hexes and Master of Hexes tactical modes.
+- Keep eligibility advisory and rolls player-controlled. Pact selection is manual; the 2014 pact alone does not grant Charisma weapon attacks.
+- Wild Shape and racial attack profiles are deferred.
+
 ## v22.8
 
 - Add 2024 Beast Master Primal Companion modes for land, sea and sky, with scaling AC, maximum HP, attack and damage formulas.
