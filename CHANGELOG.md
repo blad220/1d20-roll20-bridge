@@ -1,3 +1,11 @@
+## v23.2
+
+- Apply individual action-category tags to built-in granted attacks, tactical modes, bound weapons and Wild Shape attack buttons.
+- Separate Beast tail reaction and bite healing, Astral Self summoning, and Drakewarden reaction damage from normal attacks.
+- Reuse existing sheet and quick action button filters; retain mode selection and reference information.
+- Exclude mode and ability editors from quick action cards; avoid undefined in dynamic card summaries.
+- Existing roll handlers and state changes are unchanged. Inventory mode editor remains deferred; browser integration testing is pending.
+
 ## v23.1
 
 - Add a persistent per-character custom mode editor for catalog features, with independent roll buttons, descriptions, formula variable help and action tags.
