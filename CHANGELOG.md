@@ -1,3 +1,11 @@
+## v23.4
+
+- Add a shared single-hit attack context for inventory weapons, unarmed strikes and granted subclass weapons.
+- Add a manual attack composition dialog with True Strike (2024), Sneak Attack, Hex, Hunter's Mark, granted bonus damage and user-entered formulas.
+- Preview attack and typed damage separately, with critical dice, advisory eligibility warnings and journal grouping.
+- Preserve existing standalone attack handlers; the composer does not spend actions, charges, resources or HP.
+- Initial implementation supports one hit at a time; reverse entry from spell cards, multi-hit composition, full modifier catalog and browser integration tests remain pending.
+
 ## v23.3
 
 - Reuse the custom mode editor for individual inventory items and their structured abilities, with independent persistent mode selection.
