@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      23.7
-// @description  v23.7: parameterized attack modifiers and save effects
+// @version      23.8
+// @description  v23.8: independent multi-hit attack sequences
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -3609,22 +3609,23 @@
         const d=document.createElement('dialog');d.style.cssText='width:min(540px,94vw);max-height:85vh;overflow:auto;background:#24232d;color:#eee;border:1px solid #76678d;border-radius:10px;padding:16px';
         const el=(tag,t)=>{const n=document.createElement(tag);if(t!==undefined)n.textContent=t;return n;};
         const root=el('div');root.style.cssText='display:grid;gap:10px';d.append(root);
-        root.append(el('h3',ctx.name+' · Комбинация'),el('small','Один удар. Выбор компонентов не расходует действия, заряды, HP или ресурсы.'));
+        const sequence=preset.sequence||null;
+        root.append(el('h3',ctx.name+' · Комбинация'),el('small',sequence?'Настройка удара '+(sequence.editIndex===null?sequence.rows.length+1:sequence.editIndex+1)+'. Сохранение не отправляет бросок.':'Один удар. Выбор компонентов не расходует действия, заряды, HP или ресурсы.'));
         const select=(label,opts,value)=>{const l=el('label',label+' '),n=el('select');for(const [k,t] of opts)n.add(new Option(t,k));n.value=value;l.append(n);root.append(l);return n;};
         const check=(label,initial=false)=>{const l=el('label'),n=el('input');n.type='checkbox';n.checked=initial;l.append(n,document.createTextNode(' '+label));root.append(l);return n;};
-        const mode=select('Способ атаки',[['normal','Обычная атака'],...registry.filter(m=>m.exclusive==='method').map(m=>[m.id,m.name])],registry.some(m=>m.id===preset.id&&m.exclusive==='method')?preset.id:'normal');
-        const ability=select('Заклинательная характеристика',Object.entries(STATS).filter(([k])=>['int','wis','cha'].includes(k)),['int','wis','cha'].includes(preset.ability)?preset.ability:['int','wis','cha'].includes(st.scStat)?st.scStat:'int');
-        const radiant=check('Влучний удар: заменить основной тип урона на излучение',true);
-        const roll=select('Режим броска',[['normal','Обычный'],['adv','Преимущество'],['dis','Помеха']],document.getElementById('tm-roll-mode')?.value||rollMode);
-        const crit=check('Критическое попадание',!!document.getElementById('tm-critical')?.checked);
+        const mode=select('Способ атаки',[['normal','Обычная атака'],...registry.filter(m=>m.exclusive==='method').map(m=>[m.id,m.name])],preset.draft?.mode||(registry.some(m=>m.id===preset.id&&m.exclusive==='method')?preset.id:'normal'));
+        const ability=select('Заклинательная характеристика',Object.entries(STATS).filter(([k])=>['int','wis','cha'].includes(k)),preset.draft?.ability||(['int','wis','cha'].includes(preset.ability)?preset.ability:['int','wis','cha'].includes(st.scStat)?st.scStat:'int'));
+        const radiant=check('Влучний удар: заменить основной тип урона на излучение',preset.draft?.radiant??true);
+        const roll=select('Режим броска',[['normal','Обычный'],['adv','Преимущество'],['dis','Помеха']],preset.draft?.roll||(document.getElementById('tm-roll-mode')?.value||rollMode));
+        const crit=check('Критическое попадание',preset.draft?.crit??!!document.getElementById('tm-critical')?.checked);
         const components=registry.filter(m=>!m.exclusive).map(m=>{
-            const formula=m.operations.map(o=>o.formula||'').filter(Boolean).join(' + '),input=check(m.name+(formula?' · '+formula:''),m.id===preset.id),fields={};
+            const formula=m.operations.map(o=>o.formula||'').filter(Boolean).join(' + '),input=check(m.name+(formula?' · '+formula:''),preset.draft?Object.hasOwn(preset.draft.components,m.id):m.id===preset.id),fields={};
             const box=el('div');box.style.cssText='padding-left:16px;display:grid;gap:4px';root.append(box);
-            for(const p of m.parameters||[]){const label=el('label',p.label+' '),n=el('select');for(const [v,t] of p.values)n.add(new Option(t,v));n.value=p.initial;label.append(n);box.append(label);fields[p.id]=n;}
+            for(const p of m.parameters||[]){const label=el('label',p.label+' '),n=el('select');for(const [v,t] of p.values)n.add(new Option(t,v));n.value=preset.draft?.components?.[m.id]?.[p.id]??p.initial;label.append(n);box.append(label);fields[p.id]=n;}
             const toggle=()=>box.style.display=input.checked&&box.childElementCount?'grid':'none';input.addEventListener('change',toggle);toggle();
             return {modifier:m,input,fields};
         });
-        const custom=el('input');custom.placeholder='Доп. формула, например 2d8';root.append(custom);
+        const custom=el('input');custom.placeholder='Доп. формула, например 2d8';custom.value=preset.draft?.custom||'';root.append(custom);
         mountFormulaHelp(custom,c,ctx.itemId||'');
         const preview=el('div');preview.style.cssText='white-space:pre-wrap;padding:8px;border:1px solid #76678d;border-radius:6px';root.append(preview);
         const plan=()=>{
@@ -3633,11 +3634,13 @@
             const result=composeAttack(ctx,{abilityMod:st.mods[ability.value],radiant:radiant.checked,critical:crit.checked,modifiers:selected});
             if(selected.filter(m=>['precision','trip','menacing','pushing'].includes(m.id)).length>1)result.warnings.push('Выбрано несколько манёвров на одну атаку: проверьте ограничения.');
             const attack=spellAttackFormula(c,result.attack,roll.value,ctx.kind,ctx.itemId||'');
-            return {...result,attackFormula:attack.formula+result.attackDice.map(f=>'+'+f).join('')};
+            return {...result,modifierIds:selected.map(m=>m.id),attackFormula:attack.formula+result.attackDice.map(f=>'+'+f).join('')};
         };
         const refresh=()=>{ability.disabled=mode.value==='normal';radiant.disabled=mode.value!=='true-strike';try{const p=plan();preview.textContent='Попадание: '+p.attackFormula+'\n'+p.parts.map(x=>x.name+' · '+x.type+': '+x.formula).join('\n')+(p.saves.length?'\n\nСпасброски цели:\n'+p.saves.map(x=>x.name+' · '+STATS[x.stat]+' Сл '+x.dc+' · '+x.effect).join('\n'):'')+(p.warnings.length?'\n\nПроверьте:\n'+p.warnings.join('\n'):'');}catch(e){preview.textContent=e.message;}};
         const send=kind=>{try{const p=plan(),title=ctx.name+' · '+(registry.find(m=>m.id===mode.value)?.name||'Комбинация');let cmd='&{template:default} {{name='+safeRollText(title)+'}}';if(kind==='attack')cmd+=' {{Попадание=[['+p.attackFormula+']]}}';else if(kind==='damage')for(const [i,x] of p.parts.entries())cmd+=' {{'+chatSpellText(x.name+' · '+x.type,100)+' '+(i+1)+'=[['+x.formula+']]}}';if(kind==='save'){if(!p.saves.length)return alert('Нет выбранных эффектов со спасбросками');for(const [i,x] of p.saves.entries())cmd+=spellChatField('Спасбросок '+(i+1),x.name+' · '+STATS[x.stat]+' Сл '+x.dc+' · '+x.effect);}cmd+=spellChatField('Расчёт',preview.textContent,1200);const old=journalContext;journalContext={name:title,groupName:title,groupKey:'composer:'+ctx.id,phase:kind,record:true};try{pushRoll(cmd,title,kind);}finally{journalContext=old;}}catch(e){alert(e.message);}};
-        for(const [label,fn] of [['Попадание',()=>send('attack')],['Урон',()=>send('damage')],['Спасброски цели',()=>send('save')],['Закрыть',()=>d.close()]]){const b=el('button',label);b.type='button';b.onclick=fn;root.append(b);}
+        const buttons=sequence?[['Сохранить удар',()=>{try{const p=plan(),draft={mode:mode.value,ability:ability.value,radiant:radiant.checked,roll:roll.value,crit:crit.checked,custom:custom.value,components:Object.fromEntries(components.filter(x=>x.input.checked).map(x=>[x.modifier.id,Object.fromEntries(Object.entries(x.fields).map(([k,n])=>[k,n.value]))]))};const row={card,ctx,plan:p,draft};if(sequence.editIndex===null)sequence.rows.push(row);else sequence.rows[sequence.editIndex]=row;d.close();sequence.reopen();}catch(e){alert(e.message);}}],['Отмена',()=>{d.close();sequence.reopen();}]]:[['Попадание',()=>send('attack')],['Урон',()=>send('damage')],['Спасброски цели',()=>send('save')],['Закрыть',()=>d.close()]];
+        for(const [label,fn] of buttons){const b=el('button',label);b.type='button';b.onclick=fn;root.append(b);}
+        if(sequence)d.addEventListener('cancel',e=>{e.preventDefault();d.close();sequence.reopen();});
         root.addEventListener('input',refresh);root.addEventListener('change',refresh);refresh();d.addEventListener('close',()=>d.remove());document.body.append(d);d.showModal();
     }
     function composerPresetForCard(card){
@@ -3666,9 +3669,58 @@
         button('Открыть комбинацию',()=>{const source=sources[Number(pick.value)];if(!source)return;dialog.close();openAttackComposer(c,source.card,preset);});
         button('Отмена',()=>dialog.close());dialog.addEventListener('close',()=>dialog.remove());document.body.append(dialog);dialog.showModal();
     }
+    function attackSequenceWarnings(rows){
+        const warnings=[],count=id=>rows.filter(r=>r.plan.modifierIds.includes(id)).length;
+        if(count('sneak')>1)warnings.push('Скрытая атака выбрана несколько раз. Проверьте ограничение один раз за ход.');
+        if(count('true-strike'))warnings.push('True Strike — магическое действие. Замена отдельной атаки заговором требует разрешающей особенности; проверьте экономику действий.');
+        if(count('smite')>1)warnings.push('Несколько Divine Smite: проверьте редакцию, ячейки и бонусные действия.');
+        if(rows.filter(r=>r.plan.modifierIds.includes('granted-extra')).length>1)warnings.push('Доп. урон особенности выбран несколько раз: проверьте лимиты конкретного оружия.');
+        return warnings;
+    }
+    function openAttackSequence(d,c,initialCard,preset={}){
+        const state={rows:[],editIndex:null,groupKey:'attack-sequence:'+makeId(),reopen:null};
+        const el=(tag,t)=>{const n=document.createElement(tag);if(t!==undefined)n.textContent=t;return n;};
+        const show=()=>{
+            const dialog=el('dialog');dialog.style.cssText='width:min(660px,94vw);max-height:85vh;overflow:auto;background:#24232d;color:#eee;border:1px solid #76678d;border-radius:10px;padding:16px';
+            const root=el('div');root.style.cssText='display:grid;gap:10px';dialog.append(root);
+            root.append(el('h3','Последовательность атак'),el('small','До 4 ударов. Это черновик игрока, не автоматическое применение Extra Attack. Никакие ресурсы не списываются.'));
+            const sources=composerSourceCards(d).map(card=>({card,ctx:attackContext(c,card)})).filter(x=>x.ctx);
+            const pick=el('select');for(const [i,x] of sources.entries())pick.add(new Option(x.ctx.name+' · '+x.ctx.damage+(x.ctx.id==='unarmed:monk'?' · боевые искусства':''),String(i)));
+            const initialIndex=sources.findIndex(x=>x.card===initialCard);if(initialIndex>=0)pick.value=String(initialIndex);
+            const button=(host,label,fn)=>{const b=el('button',label);b.type='button';b.className='tm-rb';b.onclick=fn;host.append(b);return b;};
+            const edit=(card,index,draft)=>{state.editIndex=index;dialog.close();openAttackComposer(c,card,{...(index===null&&state.rows.length===0?preset:{}),sequence:state,draft});};
+            root.append(pick);button(root,'Добавить удар',()=>{if(state.rows.length>=4)return alert('Максимум 4 удара');const source=sources[Number(pick.value)];if(source)edit(source.card,null);});
+            const send=(kind,indices)=>{try{
+                const rows=indices.map(i=>({index:i,row:state.rows[i]})).filter(x=>x.row);
+                if(!rows.length)return;
+                let cmd='&{template:default} {{name='+safeRollText('Последовательность атак · '+(kind==='attack'?'попадание':kind==='damage'?'урон':'спасброски'))+'}}',fields=0;
+                for(const {index,row} of rows){
+                    const prefix='№'+(index+1)+' '+row.ctx.name+' · ',p=row.plan;
+                    if(kind==='attack'){cmd+=' {{'+chatSpellText(prefix+'Попадание',100)+'=[['+p.attackFormula+']]}}';fields++;}
+                    if(kind==='damage')for(const [j,x] of p.parts.entries()){cmd+=' {{'+chatSpellText(prefix+x.name+' · '+x.type,110)+' '+(j+1)+'=[['+x.formula+']]}}';fields++;}
+                    if(kind==='save')for(const [j,x] of p.saves.entries()){cmd+=spellChatField(prefix+'Спасбросок '+(j+1),x.name+' · '+STATS[x.stat]+' Сл '+x.dc+' · '+x.effect);fields++;}
+                }
+                if(!fields)return alert('Нет выбранных эффектов для отправки');
+                const warnings=[...new Set([...attackSequenceWarnings(state.rows),...rows.flatMap(x=>x.row.plan.warnings)])];if(warnings.length)cmd+=spellChatField('Проверьте',warnings.join(' · '),850);
+                const old=journalContext;journalContext={name:'Последовательность атак',groupName:'Последовательность атак',groupKey:state.groupKey,phase:kind,record:true};try{pushRoll(cmd,'Последовательность атак',kind);}finally{journalContext=old;}
+            }catch(e){alert(e.message);}};
+            for(const [i,row] of state.rows.entries()){
+                const box=el('fieldset');box.append(el('legend','Удар '+(i+1)+' · '+row.ctx.name+(row.draft.crit?' · крит.':'')));
+                const info=el('div','Попадание: '+row.plan.attackFormula+'\n'+row.plan.parts.map(x=>x.name+' · '+x.type+': '+x.formula).join('\n'));info.style.whiteSpace='pre-wrap';box.append(info);
+                if(row.plan.saves.length)box.append(el('small',row.plan.saves.map(x=>x.name+' · '+STATS[x.stat]+' Сл '+x.dc).join(' · ')));
+                button(box,'Изменить',()=>edit(row.card,i,row.draft));button(box,'Удалить',()=>{state.rows.splice(i,1);dialog.close();show();});
+                button(box,'Попадание',()=>send('attack',[i]));button(box,'Урон',()=>send('damage',[i]));if(row.plan.saves.length)button(box,'Спасброски цели',()=>send('save',[i]));root.append(box);
+            }
+            for(const w of attackSequenceWarnings(state.rows)){const n=el('small',w);n.style.color='#f6c86c';root.append(n);}
+            const all=()=>state.rows.map((_,i)=>i);
+            if(state.rows.length){button(root,'Все попадания',()=>send('attack',all()));button(root,'Весь выбранный урон',()=>send('damage',all()));button(root,'Все спасброски целей',()=>send('save',all()));}
+            button(root,'Закрыть',()=>dialog.close());dialog.addEventListener('close',()=>dialog.remove());document.body.append(dialog);dialog.showModal();
+        };
+        state.reopen=show;show();
+    }
     function mountAttackComposers(d,c){
         const add=(card,label,fn)=>{const b=document.createElement('button');b.type='button';b.className='tm-rb';b.dataset.composerEntry='true';b.textContent=label;b.onclick=fn;card.append(b);};
-        for(const card of composerSourceCards(d))add(card,'Комбинация атаки',()=>openAttackComposer(c,card));
+        for(const card of composerSourceCards(d)){add(card,'Комбинация атаки',()=>openAttackComposer(c,card));add(card,'Последовательность атак',()=>openAttackSequence(d,c,card));}
         for(const card of d.querySelectorAll('.tm-spell,.tm-weapon-card')){
             const preset=composerPresetForCard(card);if(preset)add(card,'Применить с оружием',()=>chooseComposerSource(d,c,preset));
         }
