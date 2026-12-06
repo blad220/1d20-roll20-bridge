@@ -1,3 +1,11 @@
+## v23.5
+
+- Extract attack modifier registry and ordered operation pipeline for ability replacement, optional radiant base damage, extra attack dice and typed damage.
+- Migrate True Strike, Sneak Attack, Hex, Hunter's Mark and granted bonus damage; add manual ability replacement, Bless and base Divine Smite for paladins.
+- Keep mutually exclusive attack methods and advisory warnings; no automatic spending or state mutations.
+- Full userscript syntax check and isolated composition smoke test passed (ability replacement, critical damage, damage type inheritance and attack dice).
+- Browser integration, spell-card entry, higher-slot smite scaling and additional modifier families remain pending.
+
 ## v23.4
 
 - Add a shared single-hit attack context for inventory weapons, unarmed strikes and granted subclass weapons.
