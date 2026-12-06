@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      24.5
-// @description  v24.5: direct action counters and optional composer spending
+// @version      24.6
+// @description  v24.6: shared optional action accounting
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -1136,7 +1136,7 @@
                     label.style.color=state.used.some((v,i)=>v>state.max[i])?'#f59e0b':'';
                     values.forEach((v,i)=>{v.used.textContent=state.used[i];v.max.textContent=state.max[i];v.used.style.color=state.used[i]>state.max[i]?'#f59e0b':'';});
                 };
-                const adjust=(i,field,delta)=>{try{changeRoundAction(k,battleId,n,i,field,delta);update();}catch(e){alert(e.message);}};
+                const adjust=(i,field,delta)=>{try{changeRoundAction(k,battleId,n,i,field,delta);update();refreshLedgerBadges(c);}catch(e){alert(e.message);}};
                 for(let i=0;i<3;i++){
                     const line=el('div');line.style.cssText='display:flex;align-items:center;gap:4px;flex-wrap:wrap';
                     const name=el('span',fullNames[i]);name.style.flex='1 1 75px';const used=el('b'),max=el('b');values.push({used,max});
@@ -1181,6 +1181,20 @@
         const extra=spellChatField('Формула броска',fields.join(' / ')+source,Math.max(0,Math.min(850,3700-cmd.length)));
         return cmd.length+extra.length<=3800&&cmd.length<3650?cmd+extra:cmd;
     }
+    function chooseRollLedgerAction(c,context,cmd,kind){
+        if(!c||context.skip||context.explicitGroup)return 'none';
+        if(Object.hasOwn(context,'ledgerAction'))return ['action','bonus','reaction'].includes(context.ledgerAction)?context.ledgerAction:'none';
+        if(document.getElementById('tm-d')?.dataset.mode!=='actions'||chatPreferences().askLedgerAction!==true)return 'none';
+        const hasRoll=chatFields(cmd)?.some(r=>/^\s*\[\[/.test(r.value));
+        if(!hasRoll&&!context.record)return 'none';
+        const phase=context.phase||kind;
+        if(['extra','mastery','info','description'].includes(phase))return 'none';
+        const raw=prompt('Учёт действия: '+(context.name||String(kind||'Бросок'))+'\n0 — без расхода; 1 — основное; 2 — бонусное; 3 — реакция.\nУрон после попадания обычно не требует нового действия.','0');
+        if(raw===null)return null;
+        const key=({'0':'none','1':'action','2':'bonus','3':'reaction'})[raw.trim()];
+        if(!key){alert('Выберите 0, 1, 2 или 3. Бросок отменён.');return null;}
+        return key;
+    }
     function pushRoll(cmd, toastTxt, kind, formulaContext=null) {
         if(typeof cmd==='string'&&[...cmd.matchAll(/\[\[([^\]]+)\]\]/g)].some(m=>extendedFormula(m[1]))){
             try{
@@ -1199,25 +1213,30 @@
         cmd=presentChat(cmd,kind||(/Атака/.test(cmd)?"attack":/Спасбросок/.test(cmd)?"save":/Лечение|Восстановление/.test(cmd)?"heal":"check"));
         if (typeof cmd !== 'string' || !cmd.trim() || cmd.length > 4000) { alert('Команда броска пустая или слишком длинная.'); return; }
         if(!confirmChat(cmd))return;
+        const context=journalContext||{};
+        let c=getState().activeChar;if(Array.isArray(c))c=c[0];
+        const ledgerAction=chooseRollLedgerAction(c,context,cmd,kind);
+        if(ledgerAction===null)return;
+        const ledgerTarget=c&&ledgerAction!=='none'?{k:journalKey(c),battle:battleState(journalKey(c)).current,round:context.round||readEffects(c).round}:null;
         const tx=combatTransaction;
         const entries=tx&&!tx.sent?tx.entries:[];
         const before=entries.map(([key])=>[key,localStorage.getItem(key)]);
         let clipboardCommand=cmd;
         try {
             if(entries.length)saveRestChanges(entries);
-            const id=journalUUID(), tagged=tagJournalRolls(cmd,id), context=journalContext||{};clipboardCommand=tagged.command;
-            let c=getState().activeChar;if(Array.isArray(c))c=c[0];
+            const id=journalUUID(), tagged=tagJournalRolls(cmd,id);clipboardCommand=tagged.command;
             if(c&&!context.skip&&(tagged.formulas.length||context.duration||context.record)){
                 const row={id,name:context.name||cmd.match(/\{\{name=([^}]+)\}\}/)?.[1]||String(toastTxt||'Применение'),round:context.round||readEffects(c).round,turn:readTurn(c).turn,duration:context.duration||0,groupKey:context.groupKey||'',groupName:context.groupName||'',phase:context.phase||'',activation:context.activation||'',concentration:!!context.concentration,durationText:context.durationText||'',explicitGroup:context.explicitGroup||'',effectSource:context.effectSource||'',formulas:tagged.formulas,ts:Date.now(),note:'',modifiers:Array.isArray(context.modifiers)?context.modifiers.slice(0,40):[]};
                 journalRecord(c,row);if(tagged.formulas.length)GM_setValue('tm_journal_expected:'+id,{formulas:tagged.formulas});
             }
             GM_setValue('1d20_roll_payload', { id, ts: Date.now(), command: tagged.command });
-            journalRefresh();
             if(tx)tx.sent=true;
         } catch(e) {
             for(const [key,value] of before){try{if(value===null)localStorage.removeItem(key);else localStorage.setItem(key,value);}catch(_) {}}
             alert('Не удалось отправить бросок или сохранить расходы: '+e.message);return;
         }
+        if(ledgerTarget){try{changeRoundAction(ledgerTarget.k,ledgerTarget.battle,ledgerTarget.round,['action','bonus','reaction'].indexOf(ledgerAction),'used',1);}catch(e){alert('Бросок отправлен, но расход не записан: '+e.message);}}
+        try{journalRefresh();refreshLedgerBadges(c);}catch(e){console.warn('[1d20 bridge] Journal refresh',e);}
         if (typeof GM_setClipboard === 'function') { try { GM_setClipboard(clipboardCommand); } catch(e) { console.warn('[1d20 bridge] Clipboard unavailable',e); } }
         let t = document.getElementById('tm-toast') || Object.assign(document.body.appendChild(document.createElement('div')), { id: 'tm-toast' });
         t.textContent = '🎲 ' + String(toastTxt || '').replace(/[\r\n\u0000-\u001f]/g, ' ').slice(0, 180); t.style.display = 'block';
@@ -3099,7 +3118,7 @@
         const ctx=combatUpdateContext(c);if(!ctx)return false;
         const counter=ctx.center.querySelector('.tm-combat-counter');if(!counter||counter.children.length!==3)return false;
         const n=readEffects(ctx.latest).round;
-        counter.children[0].disabled=n<=1;counter.children[1].textContent='Раунд '+n;counter.children[2].disabled=n>=999999;return true;
+        counter.children[0].disabled=n<=1;counter.children[1].textContent='Раунд '+n;counter.children[2].disabled=n>=999999;refreshLedgerBadges(ctx.latest);return true;
     }
     function refreshCombatJournal(c){
         const ctx=combatUpdateContext(c);if(!ctx)return false;
@@ -3126,6 +3145,11 @@
     function combatStep(c,kind){combatChange(c,kind,1);}
     function combatUndo(c,kind){combatChange(c,kind,-1);}
     function combatSetNumber(c,kind){const round=kind==='round',current=round?readEffects(c):readTurn(c),field=round?'round':'turn';const n=quickCombatNumber('Номер '+(round?'раунда':'хода'),current[field],1,999999);if(n!==null)combatChange(c,kind,n-current[field]);}
+    function refreshLedgerBadges(c){
+        if(!c)return;
+        const k=journalKey(c),round=readEffects(c).round,data=roundActionLedger(journalRows(k),battleState(k).current,round);
+        document.querySelectorAll('[data-tm-ledger-owner]').forEach(b=>{if(b.dataset.tmLedgerOwner!==k)return;const i=Number(b.dataset.tmLedgerIndex);if(![0,1,2].includes(i))return;b.textContent=['◆ ОД','✦ БД','↺ Р'][i]+' '+data.used[i]+'/'+data.max[i];b.style.color=data.used[i]>data.max[i]?'#f59e0b':'';});
+    }
     function mountCombatCenter(root,c){
         const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
         const button=(text,fn,disabled=false)=>{const b=el('button',text,'tm-rb');b.type='button';b.disabled=disabled;b.onclick=fn;return b;};
@@ -3149,7 +3173,14 @@
         if(hp?.estimated)center.append(el('small','Максимум HP рассчитан с фиксированным значением отсутствующих уровней. Уточните через ⚙ HP.','tm-combat-note'));
         center.append(quick);
 
-        const turn=el('div',undefined,'tm-combat-turn');for(const [key,label,color] of [['action','◆ Действие','#93c5fd'],['bonus','✦ Бонус','#6ee7b7'],['reaction','↺ Реакция','#fdba74']]){const b=button(label,()=>{const current=readTurn(c);commit([[turnKey(c),{...current,[key]:!current[key]}]]);});b.style.setProperty('--tone',color);b.setAttribute('aria-pressed',String(t[key]));b.title=label+' — '+(t[key]?'потрачено':'доступно')+'. Ручная отметка';turn.append(b);}center.append(turn);
+        const turn=el('div',undefined,'tm-combat-turn'),owner=journalKey(c);
+        for(const [i,label,color] of [[0,'◆ ОД','#93c5fd'],[1,'✦ БД','#6ee7b7'],[2,'↺ Р','#fdba74']]){
+            const b=button(label,()=>{try{changeRoundAction(owner,battleState(owner).current,readEffects(c).round,i,'used',1);refreshLedgerBadges(c);journalRefresh();}catch(e){alert(e.message);}});
+            b.dataset.tmLedgerOwner=owner;b.dataset.tmLedgerIndex=String(i);b.style.setProperty('--tone',color);b.title='Отметить расход +1. Уменьшение и максимум — в журнале.';turn.append(b);
+        }
+        center.append(turn);
+        const ask=el('label','');const askInput=el('input');askInput.type='checkbox';askInput.checked=chatPreferences().askLedgerAction===true;askInput.onchange=()=>{try{localStorage.setItem('tm_chat_preferences_v1',JSON.stringify({...chatPreferences(),askLedgerAction:askInput.checked}));}catch(e){alert(e.message);}};
+        ask.append(askInput,document.createTextNode(' Спрашивать расход при броске'));center.append(ask);
         const nav=el('div',undefined,'tm-combat-navigation');for(const [kind,label,n] of [['round','Раунд',effects.round]]){const row=el('div',undefined,'tm-combat-counter');const minus=button('−',()=>combatUndo(c,kind),n<=1),number=button(label+' '+n,()=>combatSetNumber(c,kind)),plus=button('+',()=>combatStep(c,kind),n>=999999);minus.title='Уменьшить номер';number.title='Изменить только номер';plus.title='Увеличить номер';row.append(minus,number,plus);nav.append(row);}center.append(nav);
         center.append(el('small','Счётчики независимы. Эффекты и ресурсы меняются только вручную.','tm-combat-note'));
         function section(key,title){const det=el('details');det.open=combatCenterOpen.get(resourceKey(c)+key)??false;det.append(el('summary',title));det.addEventListener('toggle',()=>{if(det.isConnected)combatCenterOpen.set(resourceKey(c)+key,det.open);});center.append(det);return det;}
@@ -3159,7 +3190,7 @@
         const charged=gearActions(c).filter(x=>x.v.chargeMax>0),ch=section('charges','⚡ Заряды экипировки · '+charged.length);for(const a of charged){const row=counter(ch,a.name,a.v.charges,a.v.chargeMax,delta=>commitEquipmentCharge(c,a.id,delta));row.dataset.tmChargeCounter=a.id;}
         
         const tabbar=el('div',undefined,'tm-journal-tabs'),journal=el('div'),tracked=el('div');journal.id='tm-combat-journal';tracked.id='tm-tracked-effects';const archive=el('div');archive.id='tm-battle-archive';const show=()=>{journal.hidden=combatPanelTab!=='journal';tracked.hidden=combatPanelTab!=='effects';archive.hidden=combatPanelTab!=='archive';if(!archive.hidden)mountBattleArchive(archive,c);for(const b of tabbar.children)b.setAttribute('aria-pressed',String(b.dataset.tab===combatPanelTab));if(!tracked.hidden)mountTrackedEffects(tracked,c);};for(const [key,label] of [['journal','📜 Журнал'],['effects','◉ Эффекты'],['archive','Архив']]){const b=button(label,()=>{combatPanelTab=key;show();});b.dataset.tab=key;tabbar.append(b);}center.insertBefore(tracked,nav.nextSibling);center.insertBefore(archive,tracked);center.insertBefore(journal,archive);center.insertBefore(tabbar,journal);mountJournal(journal,c);show();
-        root.prepend(center);
+        root.prepend(center);refreshLedgerBadges(c);
     }
     function consolidateCombatFeatures(d){
         const host=d.querySelector('#tm-features');if(!host)return;
@@ -3891,11 +3922,8 @@
                 const active=getState().activeChar,latest=Array.isArray(active)?active[0]:active;
                 if(!latest||journalKey(latest)!==journalKey(c))throw Error('Персонаж изменился. Откройте комбинацию заново.');
             }
-            if(pushRoll(cmd,title,kind)===true&&spend!=='none'){
-                const k=journalKey(c);spendAction.value='none';
-                try{changeRoundAction(k,battleState(k).current,readEffects(c).round,['action','bonus','reaction'].indexOf(spend),'used',1);journalRefresh();}
-                catch(e){alert('Бросок отправлен, но расход не записан: '+e.message);}
-            }
+            journalContext.ledgerAction=spend;
+            if(pushRoll(cmd,title,kind)===true&&spend!=='none')spendAction.value='none';
         }finally{journalContext=old;}}catch(e){alert(e.message);}};
         attackPanel.append(attackPreview);const attackButton=button(attackPanel,'Попадание',()=>send('attack'));
         damagePanel.append(damagePreview);const damageButton=button(damagePanel,'Урон',()=>send('damage'));const effectButton=button(damagePanel,'Спасброски / эффекты',()=>send('save'));
