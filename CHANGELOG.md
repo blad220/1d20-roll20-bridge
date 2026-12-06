@@ -1,3 +1,14 @@
+## v22.6
+
+- Extend dynamic feature cards to Soulknife psychic blades, Beast natural weapons and Astral Self arms.
+- Persist mode, attack ability and manual weapon bonus per character and feature; calculate level-dependent dice and display action tags.
+- Include optional Beast bite healing information, tail AC reaction and Astral Self summoning rolls without automatic state changes.
+- Consolidate granted attack roll handling. Individual button-level filtering and full subclass coverage remain future work.
+
+## v22.5
+
+- Move Armorer weapons into a persistent dynamic Arcane Armor feature card with model selection and multi-category filtering.
+
 ## v22.4
 
 - Add subclass-granted weapon cards for Armorer armor models, recognizing the 2014 and revised catalog entries.
