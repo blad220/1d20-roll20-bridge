@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      23.1
-// @description  v23.1: custom feature modes and independent roll buttons
+// @version      23.2
+// @description  v23.2: built-in feature button action filters
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -3350,14 +3350,14 @@
         const p=profile();if(!p)return;
         const target=w.data.wt==='R'?'ranged':'melee',manual=()=>document.getElementById('tm-roll-mode')?.value||rollMode;
         for(const kind of ['attack','damage']){const b=document.createElement('button');b.type='button';b.className='tm-rb';const attack=kind==='attack';b.textContent=(attack?'🎯 Попадание · ':'🎲 Урон · ')+(attack?spellAttackFormula(c,p.attack,manual(),target,w.eqId).formula:p.damage);addSheetHint(b,(attack?attackDetail(c,spellAttackFormula(c,p.attack,manual(),target,w.eqId),p.attackParts,target,w.eqId):weaponDamageBreakdown(p,target==='melee'))+'\n'+note.textContent);
-            b.onclick=()=>{const current=profile();if(!current)return;const crit=!attack&&!!document.getElementById('tm-critical')?.checked,r=spellAttackFormula(c,current.attack,manual(),target,w.eqId),formula=attack?r.formula:crit?doubleDamageDice(current.damage):current.damage,count=Math.max(1,Math.min(4,Number(document.getElementById('tm-attack-count')?.value)||1));let cmd='&{template:default} {{name='+safeRollText(w.name+' · '+f.name)+'}}';for(let i=0;i<count;i++)cmd+=' {{'+(attack?'Атака':'Урон')+(count>1?' '+(i+1):'')+'=[['+formula+']]}}';cmd+=spellChatField('Расчёт',attack?attackDetail(c,r,current.attackParts,target,w.eqId):weaponDamageBreakdown(current,target==='melee'))+spellChatField('Характеристика',ability.value==='normal'?'Обычная':STATS[stat])+spellChatField('Условия',note.textContent);const old=journalContext;journalContext={name:w.name+' · '+f.name,groupName:f.name,groupKey:'bound:'+f.id+':'+w.eqId,phase:kind};try{pushRoll(cmd,w.name,kind);}finally{journalContext=old;}};panel.append(b);}
+            b.onclick=()=>{const current=profile();if(!current)return;const crit=!attack&&!!document.getElementById('tm-critical')?.checked,r=spellAttackFormula(c,current.attack,manual(),target,w.eqId),formula=attack?r.formula:crit?doubleDamageDice(current.damage):current.damage,count=Math.max(1,Math.min(4,Number(document.getElementById('tm-attack-count')?.value)||1));let cmd='&{template:default} {{name='+safeRollText(w.name+' · '+f.name)+'}}';for(let i=0;i<count;i++)cmd+=' {{'+(attack?'Атака':'Урон')+(count>1?' '+(i+1):'')+'=[['+formula+']]}}';cmd+=spellChatField('Расчёт',attack?attackDetail(c,r,current.attackParts,target,w.eqId):weaponDamageBreakdown(current,target==='melee'))+spellChatField('Характеристика',ability.value==='normal'?'Обычная':STATS[stat])+spellChatField('Условия',note.textContent);const old=journalContext;journalContext={name:w.name+' · '+f.name,groupName:f.name,groupKey:'bound:'+f.id+':'+w.eqId,phase:kind};try{pushRoll(cmd,w.name,kind);}finally{journalContext=old;}};panel.append(markModeButton(b,['weapon','action']));}
     }
     function mountWildShapeFeature(row,c,g,f){
         if(g.type!=='Класс'||!/^druid-/.test(g.id)||featureNormalize(f.name)!=='дика форма')return;
         const key=dynamicFeatureKey(c,f.id),state=dynamicFeatureState(c,f.id),st=calcStats(c),modern=g.edition==='2024',moon=collectCharacterFeatures(c,st.classes).some(x=>x.type==='Подкласс'&&/-moon-/.test(x.id)),lvl=g.lvl;
         const forms=Array.isArray(state.forms)?state.forms.filter(x=>x&&typeof x.id==='string'&&typeof x.name==='string'&&Number.isInteger(x.attack)&&validFormula(x.damage)):[];
         const panel=document.createElement('div');panel.className='tm-dynamic-feature';
-        row.dataset.actionTypes=(modern||moon?'bonus':'action')+' weapon';
+        row.dataset.actionTypes=modern||moon?'bonus':'action';
         const label=document.createElement('label'),pick=document.createElement('select');label.append(document.createTextNode('Форма зверя '),pick);pick.add(new Option('Не выбрана',''));for(const x of forms)pick.add(new Option(x.name,x.id));pick.value=forms.some(x=>x.id===state.model)?state.model:'';
         const persist=(next)=>{try{localStorage.setItem(key,JSON.stringify(next));renderDrawer();}catch(e){alert(e.message);}};
         pick.onchange=()=>persist({...state,forms,model:pick.value});panel.append(label);
@@ -3375,7 +3375,7 @@
             const ac=modern&&moon?Math.max(chosen.ac,13+st.mods.wis):chosen.ac,summary=document.createElement('small');summary.textContent='КД '+ac+' · HP зверя '+chosen.hp;panel.append(summary);
             button('Изменить форму',()=>edit(chosen));button('Удалить форму',()=>{if(confirm('Удалить сохранённый профиль?'))persist({...state,forms:forms.filter(x=>x.id!==chosen.id),model:''});});
             const send=(kind)=>{const manual=document.getElementById('tm-roll-mode')?.value||rollMode,crit=!!document.getElementById('tm-critical')?.checked,formula=kind==='attack'?(manual==='adv'?'2d20kh1':manual==='dis'?'2d20kl1':'1d20')+fmt(chosen.attack):crit?doubleDamageDice(chosen.damage):chosen.damage;let cmd='&{template:default} {{name='+safeRollText(chosen.name)+'}} {{'+(kind==='attack'?'Атака':'Урон')+'=[['+formula+']]}}'+spellChatField('Расчёт','Профиль зверя: '+(kind==='attack'?fmt(chosen.attack):chosen.damage));pushRoll(cmd,chosen.name,kind);};
-            button('Попадание · 1d20'+fmt(chosen.attack),()=>send('attack'));button('Урон · '+chosen.damage,()=>send('damage'));
+            markModeButton(button('Попадание · 1d20'+fmt(chosen.attack),()=>send('attack')),['weapon','action']);markModeButton(button('Урон · '+chosen.damage,()=>send('damage')),['weapon','action']);row.dataset.actionTypes=[...new Set([modern||moon?'bonus':'action','weapon','action'])].join(' ');
         }
         row.append(panel);
     }
@@ -3454,6 +3454,20 @@
         }
         row.append(panel);return true;
     }
+    // Explicit per-button categories; mode categories remain available for reference.
+    function markModeButton(button,types){
+        button.dataset.modeButtonTypes=[...new Set(types)].join(' ');
+        return button;
+    }
+    function tacticalButtonTypes(mode,roll){
+        if(mode.id.startsWith('essence-')&&mode.types.includes('reaction'))
+            return [roll.label.startsWith('Усиление удара')?'reaction':'bonus'];
+        return mode.types;
+    }
+    function grantedButtonTypes(profile,kind){
+        if(kind==='utility')return [profile.utility==='tail'?'reaction':profile.utility==='bite'?'free':'bonus'];
+        return profile.types.filter(t=>t!=='passive'&&!(profile.family==='armorer'&&t==='bonus')&&!(profile.utility==='tail'&&t==='reaction'));
+    }
     function mountTacticalFeature(row,c,g,f){
         const modes=tacticalFeatureModes(g,f,calcStats(c));if(!modes.length)return;
         const key=dynamicFeatureKey(c,f.id),state=dynamicFeatureState(c,f.id),m=modes.find(x=>x.id===state.model)||modes[0];
@@ -3470,7 +3484,7 @@
             let cmd='&{template:default} {{name='+safeRollText(f.name+' · '+m.label)+'}}';if(formula)cmd+=' {{'+r.label+'=[['+formula+']]}}';cmd+=spellChatField('Условия',m.note);if(r?.kind==='attack')cmd+=spellChatField('Расчёт',r.fixedAttack!==undefined?'Сила спутника +3 · владение '+fmt(calcStats(c).pb):STATS[r.attackStat||'int']+' '+fmt(calcStats(c).mods[r.attackStat||'int'])+' · владение '+fmt(calcStats(c).pb));
             const old=journalContext;journalContext={name:f.name+' · '+m.label,groupName:f.name,groupKey:'tactical:'+f.id+':'+m.id,phase:r?.kind||'feature',record:true};try{pushRoll(cmd,f.name,r?.kind||'feature');}finally{journalContext=old;}
         };
-        for(const r of m.rolls.length?m.rolls:[{label:'Отправить эффект в чат'}]){const b=document.createElement('button');b.type='button';b.className='tm-rb';b.textContent=r.label+(r.formula?' · '+r.formula:'');addSheetHint(b,m.note);b.onclick=()=>send(r);panel.append(b);}
+        for(const r of m.rolls.length?m.rolls:[{label:'Отправить эффект в чат'}]){const b=document.createElement('button');b.type='button';b.className='tm-rb';b.textContent=r.label+(r.formula?' · '+r.formula:'');addSheetHint(b,m.note);b.onclick=()=>send(r);panel.append(markModeButton(b,tacticalButtonTypes(m,r)));}
         row.append(panel);
     }
     function mountGrantedFeature(row,c,g,f){
@@ -3487,8 +3501,8 @@
         stat.value=p.abilities.includes(prefs.stat)?prefs.stat:p.abilities[0];bonus.value=String(Math.max(-20,Math.min(20,Number(prefs.bonus)||0)));
         const save=()=>{state.model=model.value;state[p.id]={stat:stat.value,bonus:Number(bonus.value)||0};try{localStorage.setItem(dynamicFeatureKey(c,f.id),JSON.stringify(state));}catch(e){alert('Не удалось сохранить модель: '+e.message);return;}renderDrawer();};
         for(const n of [model,stat,bonus])n.addEventListener('change',save);
-        for(const b of panel.querySelectorAll('[data-granted-roll]'))b.onclick=()=>rollGrantedFeature(c,row,b.dataset.grantedRoll);
-        if(p.utility){const b=document.createElement('button');b.type='button';b.className='tm-rb';b.textContent=p.utility==='tail'?'Реакция · +1d8 КД':p.utility==='bite'?'Лечение · '+calcStats(c).pb+' HP':'Призыв рук · 2d'+monkArtsState(c,readEquipment(c),calcStats(c).classes).die;b.onclick=()=>{const st=calcStats(c),die=monkArtsState(c,readEquipment(c),st.classes).die;let cmd='&{template:default} {{name='+safeRollText(p.name)+'}}';if(p.utility==='tail')cmd+=' {{Бонус КД=[[1d8]]}}';else if(p.utility==='bite')cmd+=spellChatField('Лечение',String(st.pb)+' HP (при выполнении условий)');else cmd+=' {{Урон=[[2d'+die+']]}}'+spellChatField('Спасбросок','Ловкость · Сл '+(8+st.pb+st.mods.wis));pushRoll(cmd,p.name,'feature');};panel.append(b);}
+        for(const b of panel.querySelectorAll('[data-granted-roll]')){markModeButton(b,grantedButtonTypes(p,b.dataset.grantedRoll));b.onclick=()=>rollGrantedFeature(c,row,b.dataset.grantedRoll);}
+        if(p.utility){const b=document.createElement('button');b.type='button';b.className='tm-rb';b.textContent=p.utility==='tail'?'Реакция · +1d8 КД':p.utility==='bite'?'Лечение · '+calcStats(c).pb+' HP':'Призыв рук · 2d'+monkArtsState(c,readEquipment(c),calcStats(c).classes).die;b.onclick=()=>{const st=calcStats(c),die=monkArtsState(c,readEquipment(c),st.classes).die;let cmd='&{template:default} {{name='+safeRollText(p.name)+'}}';if(p.utility==='tail')cmd+=' {{Бонус КД=[[1d8]]}}';else if(p.utility==='bite')cmd+=spellChatField('Лечение',String(st.pb)+' HP (при выполнении условий)');else cmd+=' {{Урон=[[2d'+die+']]}}'+spellChatField('Спасбросок','Ловкость · Сл '+(8+st.pb+st.mods.wis));pushRoll(cmd,p.name,'feature');};panel.append(markModeButton(b,grantedButtonTypes(p,'utility')));row.dataset.actionTypes=[...new Set([...p.types,...grantedButtonTypes(p,'utility')])].join(' ');}
         if(family!=='armorer')return;
         const note=document.createElement('div');
         note.textContent=p.id==='guardian'?(p.edition==='2014'?'Захисне поле: бонусное действие, временные HP = уровень изобретателя; число применений = бонус владения.':'Защитные свойства модели — см. описание подкласса.'):p.id==='infiltrator'?'Пассивно: скорость +5 фт.; преимущество Скрытности, с учётом помехи доспеха.':'Особые свойства модели — см. описание подкласса.';
@@ -3578,7 +3592,7 @@
         for(const src of sources){
             const own=n=>n.closest('.tm-weapon-card,.tm-spell')===src;
             const heading=src.querySelector(':scope > strong,:scope > header strong,:scope > div:first-child');const name=heading?.textContent.trim();if(!name)continue;
-            const buttons=[...src.querySelectorAll('button')].filter(b=>own(b)&&!src.contains(b.closest('details'))&&!b.matches('.tm-card-more,.tm-slot-tab,.tm-slot-level,.tm-edit-spell')&&!/^(Настроить|Справочник)$/.test(b.textContent.trim()));if(!buttons.length)continue;
+            const buttons=[...src.querySelectorAll('button')].filter(b=>own(b)&&!src.contains(b.closest('details'))&&!b.matches('.tm-card-more,.tm-slot-tab,.tm-slot-level,.tm-edit-spell')&&!/^(Настроить|Справочник|Редактор режимов|Конструктор способности)$/.test(b.textContent.trim()));if(!buttons.length)continue;
             const spell=src.matches('.tm-spell');
             const origin=src.closest('.tm-feature-group')?.querySelector('summary')?.textContent||src.closest('.tm-weapon-card')?.parentElement.closest('.tm-weapon-card')?.querySelector('strong')?.textContent||src.querySelector('header small')?.textContent||(spell?'Магия':src.closest('[data-section=attacks]')?'Атаки':'Особенности');
             const anchor=src.querySelector('[data-eqid],[data-slug],[data-gear-id],[data-gear-spell-id]');
@@ -3616,7 +3630,7 @@
             card.addEventListener('dragstart',e=>{if(quick!=='favorites'||!state.favorites.includes(id)){e.preventDefault();return;}dragId=id;e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',id);});card.addEventListener('dragend',()=>{dragId='';});card.addEventListener('dragover',e=>{if(dragId&&quick==='favorites')e.preventDefault();});card.addEventListener('drop',e=>{if(!dragId||quick!=='favorites')return;e.preventDefault();state.favorites=dashboardReorder(state.favorites,dragId,id);dragId='';save();update();});
             if(facts){const copy=facts.cloneNode(true);copy.querySelectorAll('[data-tm-tooltip]').forEach(n=>n.title=n.dataset.tmTooltip);card.append(copy);}
             if(tags)card.append(tags.cloneNode(true));
-            if(dynamic){for(const src of dynamic.querySelectorAll('select,input')){const label=el('label','','');label.append(document.createTextNode((src.closest('label')?.firstChild?.textContent||'')+' '));const copy=src.cloneNode(true);copy.value=src.value;copy.onchange=()=>{src.value=copy.value;src.dispatchEvent(new Event('change',{bubbles:true}));};label.append(copy);card.append(label);}const info=el('small','',dynamic.querySelector('b')?.textContent+' · '+(dynamic.querySelector('small')?.textContent||''));card.append(info);}
+            if(dynamic){for(const src of dynamic.querySelectorAll('select,input')){const label=el('label','','');label.append(document.createTextNode((src.closest('label')?.firstChild?.textContent||'')+' '));const copy=src.cloneNode(true);copy.value=src.value;copy.onchange=()=>{src.value=copy.value;src.dispatchEvent(new Event('change',{bubbles:true}));};label.append(copy);card.append(label);}const info=el('small','',[dynamic.querySelector('b')?.textContent,dynamic.querySelector('small')?.textContent].filter(Boolean).join(' · '));card.append(info);}
             if(tabs.length){const select=el('select');select.setAttribute('aria-label','Уровень применения: '+name);tabs.forEach((b,i)=>select.add(new Option(b.textContent.trim(),String(i),false,b.getAttribute('aria-pressed')==='true')));select.onchange=()=>tabs[Number(select.value)]?.click();card.append(select);}
             if(result)card.append(result.cloneNode(true));
             const controls=el('div','tm-dashboard-controls');
