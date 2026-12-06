@@ -1,3 +1,11 @@
+## v23.9
+
+- Add a per-character custom attack modifier editor with up to 40 modifiers and 12 operations per modifier, plus JSON import/export.
+- Support ability replacement, attack bonuses, typed damage, base damage type replacement, target save DC formulas and informational effects.
+- Resolve formulas against current character and selected inventory weapon variables; integrate modifiers with single-hit and sequence composers.
+- Keep ability-replacement methods mutually exclusive and all choices, resource expenditure and effect application manual.
+- Full script syntax and isolated normalization/save DC resolution tests passed. Browser integration and direct attachment of modifiers to spell/feature/item cards remain pending.
+
 ## v23.8
 
 - Add a temporary sequence editor for up to four independently configured attacks, using the existing AttackComposer.
