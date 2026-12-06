@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      24.4
-// @description  v24.4: compact descriptions and manual round action ledger
+// @version      24.5
+// @description  v24.5: direct action counters and optional composer spending
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -1097,11 +1097,18 @@
         const count=(v,fallback)=>Number.isInteger(v)&&v>=0&&v<=999?v:fallback;
         return {row,used:['action','bonus','reaction'].map(k=>count(row?.actionUsed?.[k],0)),max:['action','bonus','reaction'].map(k=>count(row?.actionMax?.[k],1))};
     }
+    function changeRoundAction(k,battleId,round,index,field,delta){
+        const rows=journalRows(k),data=roundActionLedger(rows,battleId,round),keys=['action','bonus','reaction'];
+        if(![0,1,2].includes(index)||!['used','max'].includes(field))throw Error('Некорректный счётчик');
+        data[field][index]=Math.max(0,Math.min(999,data[field][index]+delta));
+        const id=data.row?.id||journalUUID(),row={...data.row,id,battleId,round,name:'Учёт действий',roundLedger:true,actionUsed:Object.fromEntries(keys.map((key,i)=>[key,data.used[i]])),actionMax:Object.fromEntries(keys.map((key,i)=>[key,data.max[i]])),formulas:[],ts:data.row?.ts||Date.now()};
+        journalWrite(k,[...rows.filter(x=>x.id!==id),row]);return data;
+    }
     function mountJournal(host,c,updateStatus=true){
         rememberJournalScroll(host);host.dataset.density=journalPrefs.density==='expanded'?'expanded':'compact';host.dataset.formulas=journalPrefs.formulas===false?'hide':'show';host.dataset.meta=journalPrefs.meta===false?'hide':'show';const wasOpen=host.querySelector('details')?.open??true,settingsOpen=host.querySelector('.tm-journal-settings')?.open??false;host.replaceChildren();const el=(tag,t,cls)=>{const n=document.createElement(tag);if(t!==undefined)n.textContent=t;if(cls)n.className=cls;return n;};
         const btn=(t,fn)=>{const n=el('button',t,'tm-rb');n.type='button';n.onclick=fn;return n;};
         const round=readEffects(c).round,own=journalKey(c),selected=archiveSelection.get(own),current=battleState(own).current,archived=!!selected&&selected!==current;
-        const rows=(archived?[own]:journalOwners(c)).flatMap(k=>journalRows(k).filter(row=>battleOf(row)===(k===own&&selected?selected:battleState(k).current)).map(row=>({row,k}))).filter(({row})=>{if(row.roundLedger===true)return false;const q=journalSearch.trim().toLowerCase();const text=[row.name,row.groupName,row.note,row.character,row.activation,...(row.formulas||[])].join(' ').toLowerCase();return (!q||text.includes(q))&&(journalFilter==='all'||(journalFilter==='damage'?row.healthKind==='damage':journalFilter==='heal'?row.healthKind==='heal':journalFilter==='magic'?!!(row.activation||row.durationText||row.concentration):journalFilter==='attack'?['attack','damage'].includes(row.phase):!row.healthKind&&!row.activation&&!['attack','damage'].includes(row.phase)));}).sort((a,b)=>b.row.ts-a.row.ts);
+        const rows=(archived?[own]:journalOwners(c)).flatMap(k=>journalRows(k).filter(row=>battleOf(row)===(k===own&&selected?selected:battleState(k).current)).map(row=>({row,k}))).filter(({row})=>{if(row.roundLedger===true)return false;const q=journalSearch.trim().toLowerCase();const text=[row.name,row.groupName,row.note,row.character,row.activation,...(Array.isArray(row.modifiers)?row.modifiers:[]),...(row.formulas||[])].join(' ').toLowerCase();return (!q||text.includes(q))&&(journalFilter==='all'||(journalFilter==='damage'?row.healthKind==='damage':journalFilter==='heal'?row.healthKind==='heal':journalFilter==='magic'?!!(row.activation||row.durationText||row.concentration):journalFilter==='attack'?['attack','damage'].includes(row.phase):!row.healthKind&&!row.activation&&!['attack','damage'].includes(row.phase)));}).sort((a,b)=>b.row.ts-a.row.ts);
         const change=(k,id,fn)=>{journalWrite(k,journalRows(k).flatMap(x=>x.id===id?fn(x):[x]));journalRefresh();};
         const edit=(k,row)=>{const name=prompt('Название',row.name);if(name===null)return;const r=quickCombatNumber('Раунд применения',row.round,1,999999);if(r===null)return;const d=quickCombatNumber('Длительность в раундах (0 — без срока)',row.duration||0,0,999999);if(d===null)return;const note=prompt('Заметка',row.note||'');if(note===null)return;change(k,row.id,x=>[{...x,name,round:r,duration:d,note}]);};
         const addManual=(k,group)=>{const name=prompt('Название броска / применения',group?'Дополнительное попадание':'');if(!name?.trim())return;const note=prompt('Результат / формула / заметка','');if(note===null)return;const id=journalUUID();journalWrite(k,[...journalRows(k),{id,battleId:group?battleOf(group):battleState(k).current,groupId:group?.groupId||group?.id||id,groupKey:group?.groupKey||'',groupName:group?.groupName||group?.name||'',name:name.trim(),character:group?.character||c.charName,round:group?.round||round,turn:1,duration:0,formulas:[],ts:Date.now(),note,manual:true}]);mountJournal(host,c);};
@@ -1119,17 +1126,28 @@
             if(data.used.some((v,i)=>v>data.max[i]))label.style.color='#f59e0b';
             header.append(label);
             if(k===own){
-                const editCounts=btn('✎',()=>{
-                    const current=roundActionLedger(journalRows(k),battleId,n);
-                    const input=prompt('Потрачено/максимум: основные, бонусные, реакции. Можно превысить максимум. Например 2/2, 1/1, 0/1',current.used.map((v,i)=>v+'/'+current.max[i]).join(', '));
-                    if(input===null)return;
-                    const parts=input.split(',').map(v=>v.trim().match(/^(\d{1,3})\s*\/\s*(\d{1,3})$/));
-                    if(parts.length!==3||parts.some(v=>!v))return alert('Введите три пары чисел: 1/1, 0/1, 0/1');
-                    const actionUsed=Object.fromEntries(keys.map((key,i)=>[key,Number(parts[i][1])])),actionMax=Object.fromEntries(keys.map((key,i)=>[key,Number(parts[i][2])]));
-                    const latest=journalRows(k),existing=roundActionLedger(latest,battleId,n).row;
-                    const id=existing?.id||journalUUID(),row={...existing,id,battleId,round:n,name:'Учёт действий',roundLedger:true,actionUsed,actionMax,formulas:[],ts:existing?.ts||Date.now()};
-                    journalWrite(k,[...latest.filter(x=>x.id!==id),row]);mountJournal(host,c);
-                });editCounts.title='Изменить расход и максимумы раунда';header.append(editCounts);
+                const panel=el('details');panel.style.cssText='margin-top:4px;text-align:left';panel.append(el('summary','Учёт действий'));
+                const grid=el('div');grid.style.cssText='display:grid;gap:5px;padding:4px';panel.append(grid);header.append(panel);
+                const fullNames=['Основное','Бонусное','Реакция'];
+                const values=[];
+                const update=()=>{
+                    const state=roundActionLedger(journalRows(k),battleId,n);
+                    label.textContent='Раунд '+n+' ('+names.map((name,i)=>name+' '+state.used[i]+'/'+state.max[i]).join(' · ')+')';
+                    label.style.color=state.used.some((v,i)=>v>state.max[i])?'#f59e0b':'';
+                    values.forEach((v,i)=>{v.used.textContent=state.used[i];v.max.textContent=state.max[i];v.used.style.color=state.used[i]>state.max[i]?'#f59e0b':'';});
+                };
+                const adjust=(i,field,delta)=>{try{changeRoundAction(k,battleId,n,i,field,delta);update();}catch(e){alert(e.message);}};
+                for(let i=0;i<3;i++){
+                    const line=el('div');line.style.cssText='display:flex;align-items:center;gap:4px;flex-wrap:wrap';
+                    const name=el('span',fullNames[i]);name.style.flex='1 1 75px';const used=el('b'),max=el('b');values.push({used,max});
+                    const control=(text,field,delta)=>{const b=btn(text,()=>adjust(i,field,delta));b.title=fullNames[i]+' · '+(field==='used'?'расход':'максимум')+' '+(delta>0?'+1':'−1');b.setAttribute('aria-label',b.title);return b;};
+                    line.append(name,control('−','used',-1),used,control('+','used',1),el('span','/'),control('−','max',-1),max,control('+','max',1));grid.append(line);
+                }
+                if(!archived&&battleId===current&&n===round){
+                    const hints=[];if(activeEffectIds(c).has('haste'))hints.push('Haste: дополнительное ограниченное действие');if(readTurn(c).surge)hints.push('Action Surge: дополнительное действие');
+                    if(hints.length)grid.append(el('small',hints.join(' · ')+' — максимум изменяет игрок.'));
+                }
+                update();
             }
             return header;
         };
@@ -1204,6 +1222,7 @@
         let t = document.getElementById('tm-toast') || Object.assign(document.body.appendChild(document.createElement('div')), { id: 'tm-toast' });
         t.textContent = '🎲 ' + String(toastTxt || '').replace(/[\r\n\u0000-\u001f]/g, ' ').slice(0, 180); t.style.display = 'block';
         clearTimeout(t._tm); t._tm = setTimeout(() => { t.style.display = 'none'; }, 2200);
+        return true;
     }
 
     let rollMode = 'normal', drawerCritical=false, sheetCheckBonus=0;
@@ -3811,6 +3830,7 @@
         let tab=preset.id&&registry.some(m=>m.id===preset.id&&composerModifierPhase(m)==='damage')?'damage':'attack';
         const attackTab=button(tabs,'Попадание',()=>switchTab('attack')),damageTab=button(tabs,'Урон',()=>switchTab('damage'));
         tabs.setAttribute('role','tablist');for(const b of [attackTab,damageTab])b.setAttribute('role','tab');
+        const spendAction=select(attackPanel,'Отметить расход',[['none','Не отмечать'],['action','Основное +1'],['bonus','Бонусное +1'],['reaction','Реакция +1']],'none');
         const roll=select(attackPanel,'Режим броска',[['normal','Обычный'],['adv','Преимущество'],['dis','Помеха']],document.getElementById('tm-roll-mode')?.value||rollMode);
         const radiant=check(damagePanel,'Основной урон излучением',true);
         const crit=check(damagePanel,'Критическое попадание',!!document.getElementById('tm-critical')?.checked);
@@ -3865,7 +3885,18 @@
             return {...result,attackFormula:attack.formula+result.attackDice.map(f=>/^[+-]/.test(f)?f:'+'+f).join('')};
         };
         const describe=(p,phase)=>phase==='attack'?'Попадание: '+p.attackFormula:p.parts.map(x=>x.name+' · '+x.type+': '+x.formula).join('\n')+(p.saves.length?'\nСпасброски: '+p.saves.map(x=>x.name+' · '+STATS[x.stat]+' Сл '+x.dc+' · '+x.effect).join('\n'):'')+(p.effects.length?'\nЭффекты: '+p.effects.map(x=>x.name+' · '+x.text).join('\n'):'');
-        const send=kind=>{try{const phase=kind==='attack'?'attack':'damage',p=plan(phase),title=ctx.name+' · '+(registry.find(m=>m.id===mode.value)?.name||'Комбинация');let cmd='&{template:default} {{name='+safeRollText(title)+'}}';if(kind==='attack')cmd+=' {{Попадание=[['+p.attackFormula+']]}}';else if(kind==='damage')for(const [i,x] of p.parts.entries())cmd+=' {{'+chatSpellText(x.name+' · '+x.type,100)+' '+(i+1)+'=[['+x.formula+']]}}';if(kind==='save'){if(!p.saves.length&&!p.effects.length)return alert('Нет выбранных эффектов');for(const [i,x] of p.saves.entries())cmd+=spellChatField('Спасбросок '+(i+1),x.name+' · '+STATS[x.stat]+' Сл '+x.dc+' · '+x.effect);for(const [i,x] of p.effects.entries())cmd+=spellChatField('Эффект '+(i+1),x.name+' · '+x.text);}cmd+=spellChatField('Расчёт',[describe(p,phase),...p.warnings].join('\n'),1200);const old=journalContext;journalContext={name:title,groupName:title,groupKey:'composer:'+ctx.id,phase:kind,record:true,modifiers:[...registry.filter(m=>m.id===mode.value),...components.filter(x=>x.input.checked&&(x.phase==='shared'||x.phase===phase)).map(x=>x.modifier)].map(m=>m.name)};try{pushRoll(cmd,title,kind);}finally{journalContext=old;}}catch(e){alert(e.message);}};
+        const send=kind=>{try{const phase=kind==='attack'?'attack':'damage',p=plan(phase),title=ctx.name+' · '+(registry.find(m=>m.id===mode.value)?.name||'Комбинация');let cmd='&{template:default} {{name='+safeRollText(title)+'}}';if(kind==='attack')cmd+=' {{Попадание=[['+p.attackFormula+']]}}';else if(kind==='damage')for(const [i,x] of p.parts.entries())cmd+=' {{'+chatSpellText(x.name+' · '+x.type,100)+' '+(i+1)+'=[['+x.formula+']]}}';if(kind==='save'){if(!p.saves.length&&!p.effects.length)return alert('Нет выбранных эффектов');for(const [i,x] of p.saves.entries())cmd+=spellChatField('Спасбросок '+(i+1),x.name+' · '+STATS[x.stat]+' Сл '+x.dc+' · '+x.effect);for(const [i,x] of p.effects.entries())cmd+=spellChatField('Эффект '+(i+1),x.name+' · '+x.text);}cmd+=spellChatField('Расчёт',[describe(p,phase),...p.warnings].join('\n'),1200);const old=journalContext;journalContext={name:title,groupName:title,groupKey:'composer:'+ctx.id,phase:kind,record:true,modifiers:[...registry.filter(m=>m.id===mode.value),...components.filter(x=>x.input.checked&&(x.phase==='shared'||x.phase===phase)).map(x=>x.modifier)].map(m=>m.name)};try{
+            const spend=kind==='attack'?spendAction.value:'none';
+            if(spend!=='none'){
+                const active=getState().activeChar,latest=Array.isArray(active)?active[0]:active;
+                if(!latest||journalKey(latest)!==journalKey(c))throw Error('Персонаж изменился. Откройте комбинацию заново.');
+            }
+            if(pushRoll(cmd,title,kind)===true&&spend!=='none'){
+                const k=journalKey(c);spendAction.value='none';
+                try{changeRoundAction(k,battleState(k).current,readEffects(c).round,['action','bonus','reaction'].indexOf(spend),'used',1);journalRefresh();}
+                catch(e){alert('Бросок отправлен, но расход не записан: '+e.message);}
+            }
+        }finally{journalContext=old;}}catch(e){alert(e.message);}};
         attackPanel.append(attackPreview);const attackButton=button(attackPanel,'Попадание',()=>send('attack'));
         damagePanel.append(damagePreview);const damageButton=button(damagePanel,'Урон',()=>send('damage'));const effectButton=button(damagePanel,'Спасброски / эффекты',()=>send('save'));
         root.append(details);button(root,'Закрыть',()=>d.close());root.append(el('small','Выбор сохраняется, пока окно открыто. Расход ресурсов — вручную.'));
