@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      22.6
-// @description  v22.6: dynamic subclass attacks and modes
+// @version      22.7
+// @description  v22.7: companion and conditional feature modes
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -2680,7 +2680,7 @@
         const groups=collectCharacterFeatures(c,parseMulticlass(c));const el=(tag,text)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;return n;};
         const root=el('div');root.className='tm-feature-catalog';const key='tm_feature_custom_v1:'+resourceKey(c);let custom={};try{custom=JSON.parse(localStorage.getItem(key)||'{}')||{};}catch(_){}
         const safeFormula=f=>validFormula(f)&&f.length<=120;
-        for(const g of groups){const d=el('details');d.className='tm-feature-group';const summary=el('summary',g.type+' · '+g.name);const count=el('span',String(g.rows.length));count.className='tm-group-count';summary.append(count);d.append(summary);const groupKey=resourceKey(c)+'|'+g.type+'|'+g.name+'|'+g.edition;d.dataset.featureGroup=groupKey;d.open=featureDisclosureState.get(groupKey)===true;d.addEventListener('toggle',()=>{if(d.isConnected)featureDisclosureState.set(groupKey,d.open);});for(const f of g.rows){const row=el('div');row.className='tm-weapon-card';if(g.type==='Класс'){row.dataset.featureClass=g.id.replace(/-(?:x?phb)$/,'');row.dataset.featureName=featureNormalize(f.name);row.dataset.featureEdition=g.edition;}const h=el('strong',f.name);addSheetHint(h,(f.level?'Уровень класса: '+f.level+'\n':'')+g.name+' · '+g.edition+'\nСписок из базы конструктора 1d20. Полное описание не предоставлено.');row.append(h);const cfg={...featureDefaults(g,f),...(custom[f.id]||{})};if(Object.hasOwn(custom[f.id]||{},'damage'))row.dataset.customDamage='true';row.insertAdjacentHTML('beforeend',spellQuickFacts(cfg));mountGrantedFeature(row,c,g,f);
+        for(const g of groups){const d=el('details');d.className='tm-feature-group';const summary=el('summary',g.type+' · '+g.name);const count=el('span',String(g.rows.length));count.className='tm-group-count';summary.append(count);d.append(summary);const groupKey=resourceKey(c)+'|'+g.type+'|'+g.name+'|'+g.edition;d.dataset.featureGroup=groupKey;d.open=featureDisclosureState.get(groupKey)===true;d.addEventListener('toggle',()=>{if(d.isConnected)featureDisclosureState.set(groupKey,d.open);});for(const f of g.rows){const row=el('div');row.className='tm-weapon-card';if(g.type==='Класс'){row.dataset.featureClass=g.id.replace(/-(?:x?phb)$/,'');row.dataset.featureName=featureNormalize(f.name);row.dataset.featureEdition=g.edition;}const h=el('strong',f.name);addSheetHint(h,(f.level?'Уровень класса: '+f.level+'\n':'')+g.name+' · '+g.edition+'\nСписок из базы конструктора 1d20. Полное описание не предоставлено.');row.append(h);const cfg={...featureDefaults(g,f),...(custom[f.id]||{})};if(Object.hasOwn(custom[f.id]||{},'damage'))row.dataset.customDamage='true';row.insertAdjacentHTML('beforeend',spellQuickFacts(cfg));mountGrantedFeature(row,c,g,f);mountTacticalFeature(row,c,g,f);
             let original='';const fallback=h.dataset.tmTooltip||h.title;if(cfg.note)addSheetHint(h,cfg.note);const getOriginal=async()=>{if(original)return original;const html=await fetchFeaturePage(g);original=html?featureSectionText(html,f.name,f.level):'';addSheetHint(h,cfg.note||original||fallback+'\nТочный раздел справочника не найден.');return original;};
             const loadHint=()=>{if(!cfg.note)void getOriginal();};h.addEventListener('pointerenter',loadHint);h.addEventListener('focusin',loadHint);
             const send=async(label,formula)=>{const description=await getOriginal()||usableReferenceText(cfg.note,f.name);let cmd='&{template:default} {{name='+chatSpellText(f.name,120)+'}}'+spellChatField('Особенность',g.name);if(formula)cmd+=' {{'+label+'=[['+formula+']]}}';if(description)cmd+=spellChatField('Описание',description,2200);else if(!formula)return alert('Описание недоступно. Сообщение не отправлено.');else cmd+=spellChatField('Справка','Описание недоступно; использована настроенная формула.');pushRoll(cmd,f.name,'feature');};
@@ -2853,7 +2853,7 @@
     let sheetActionFilter='all';
     function sheetCompactPref(){try{return localStorage.getItem('tm_sheet_compact_v1')!=='0';}catch(_){return false;}}
     function cardActionTypes(card){return card.dataset.actionTypes?.split(/\s+/).filter(Boolean)||[cardActionType(card)];}
-    function cardActionType(card){if(card.matches('.tm-unarmed-card,.tm-granted-card'))return 'weapon';if(card.matches('.tm-weapon-card')&&card.querySelector(':scope > .tm-weapon-actions [data-weapon-roll]'))return 'weapon';const fact=card.querySelector(':scope > .tm-spell-quickfacts > .tm-fact-cast');if(!fact)return 'unknown';for(const k of ['action','bonus','reaction','passive','free'])if(fact.classList.contains('tm-fact-'+k))return k;return 'other';}
+    function cardActionType(card){if(card.dataset.actionTypes)return card.dataset.actionTypes.split(/\s+/)[0];if(card.matches('.tm-unarmed-card,.tm-granted-card'))return 'weapon';if(card.matches('.tm-weapon-card')&&card.querySelector(':scope > .tm-weapon-actions [data-weapon-roll]'))return 'weapon';const fact=card.querySelector(':scope > .tm-spell-quickfacts > .tm-fact-cast');if(!fact)return 'unknown';for(const k of ['action','bonus','reaction','passive','free'])if(fact.classList.contains('tm-fact-'+k))return k;return 'other';}
     function mountUnifiedCards(d){
         const bar=document.createElement('div');bar.className='tm-sheet-viewbar';bar.innerHTML='<label><input type="checkbox" class="tm-global-compact"> Компактный лист</label><label>Активация <select class="tm-action-filter" aria-label="Фильтр по типу активации"><option value="all">Все</option><option value="action">Действие</option><option value="weapon">Атаки оружием</option><option value="bonus">Бонусное</option><option value="reaction">Реакция</option><option value="free">Свободное</option><option value="passive">Пассивно</option><option value="other">Другое время</option><option value="unknown">Не указано</option></select></label>';d.prepend(bar);
         const compact=bar.querySelector('input'),filter=bar.querySelector('select');compact.checked=d.dataset.mode==='sheet'||sheetCompactPref();filter.value=sheetActionFilter;
@@ -3224,6 +3224,64 @@
     }
     function dynamicFeatureKey(c,id){return 'tm_dynamic_feature_v1:'+JSON.stringify([resourceKey(c),id]);}
     function dynamicFeatureState(c,id){try{return JSON.parse(localStorage.getItem(dynamicFeatureKey(c,id))||'{}')||{};}catch(_){return {};}}
+    function tacticalFeatureModes(g,f,st){
+        const name=featureNormalize(f.name),modern=g.edition==='2024',lvl=g.lvl,int=st.mods.int,pb=st.pb,dc=8+pb+int;
+        const mode=(id,label,types,note,rolls=[])=>({id,label,types,note,rolls});
+        const roll=(label,formula='',kind='feature',critical=false)=>({label,formula,kind,critical});
+        const atk=roll('Попадание','1d20'+fmt(pb+int),'attack');
+        if(/-artillerist-/.test(g.id)){
+            const dice=(lvl>=9?3:2)+'d8';
+            if(name==='потойбічна гармата')return [
+                mode('ballista','Силовая баллиста',['bonus'],'120 фт.; при попадании можно оттолкнуть цель на 5 фт.',[atk,roll('Силовой урон',dice,'damage',true)]),
+                mode('flame','Огнемёт',['bonus'],'Конус 15 фт.; спасбросок ЛОВ Сл '+dc+', при успехе половина урона.',[roll('Огненный урон',dice,'damage')]),
+                mode('protector','Защитник',['bonus'],'Временные HP выбранным существам в радиусе 10 фт.; минимум 1 итоговый HP.',[roll('Временные HP',(modern&&lvl>=9?'2d8':'1d8')+fmt(int),'heal')])
+            ].map(x=>({...x,note:x.note+' КД 18, максимум HP '+(5*lvl)+'. '+(modern?'Режим выбирается при активации.':'Режим выбирается при создании пушки.')+(lvl>=15?' Можно управлять двумя пушками.':'')}));
+            if(name==='арканна вогнепальна зброя')return [mode('firearm','Дополнительный урон',['passive'],'Один бросок урона заклинания изобретателя через арканное орудие.',[roll('Доп. урон','1d8','damage',true)])];
+            if(name==='вибухова гармата')return [mode('detonate','Детонация',[modern?'reaction':'action'],'Пушка уничтожается; радиус 20 фт., спасбросок ЛОВ Сл '+dc+', при успехе половина.',[roll('Силовой урон',modern?'3d10':'3d8','damage')])];
+        }
+        if(/-battle-smith-/.test(g.id)){
+            if(name==='сталевий захисник'){
+                const info=' КД '+(modern?12+int:15+(lvl>=15?2:0))+', максимум HP '+(modern?5+5*lvl:2+int+5*lvl)+', скорость 40 фт.';
+                return [
+                    mode('rend','Силовой удар',['bonus',...(modern&&lvl>=5?['action']:[])],'Атака спутника, досягаемость 5 фт.'+info,[atk,roll('Силовой урон','1d8'+fmt(modern?2+int:pb),'damage',true)]),
+                    mode('repair','Ремонт',['bonus'],'До 3 раз в день, лечение конструкта или предмета в пределах 5 фт.'+info,[roll('Лечение','2d8'+fmt(modern?int:pb),'heal')]),
+                    mode('deflect','Отражение атаки',['reaction'],'Реакция спутника: помеха атаке по другой цели рядом со спутником.'+info,lvl>=15?[roll('Силовой урон','1d4'+fmt(int),'damage')]:[])
+                ];
+            }
+            if(name==='арканний імпульс')return [
+                mode('damage','Разрушительная энергия',['free'],'После подходящего попадания; один раз за ход, '+Math.max(1,int)+' применений за длительный отдых.',[roll('Силовой урон',lvl>=15?'4d6':'2d6','damage',true)]),
+                mode('heal','Восстанавливающая энергия',['free'],'Лечение выбранной цели в пределах 30 фт. от поражённой цели; лимит общий с уроном.',[roll('Лечение',lvl>=15?'4d6':'2d6','heal')])
+            ];
+        }
+        if(/-swarmkeeper-/.test(g.id)&&name==='зібраний рій'){
+            const save=8+pb+st.mods.wis;
+            return [
+                mode('damage','Дополнительный урон',['free'],'После попадания, один раз в свой ход.',[roll('Колющий урон',lvl>=11?'1d8':'1d6','damage',true)]),
+                mode('target','Переместить цель',['free'],'Спасбросок СИЛ Сл '+save+'; при провале перемещение до 15 фт.'+(lvl>=11?' Можно также сбить с ног.':'')),
+                mode('self','Переместить себя',['free'],'Перемещение на 5 фт.'+(lvl>=11?' Половинное укрытие до начала следующего хода.':''))
+            ];
+        }
+        return [];
+    }
+    function mountTacticalFeature(row,c,g,f){
+        const modes=tacticalFeatureModes(g,f,calcStats(c));if(!modes.length)return;
+        const key=dynamicFeatureKey(c,f.id),state=dynamicFeatureState(c,f.id),m=modes.find(x=>x.id===state.model)||modes[0];
+        row.dataset.actionTypes=m.types.join(' ');
+        const panel=document.createElement('div');panel.className='tm-dynamic-feature';
+        const tags=document.createElement('div');tags.className='tm-spell-tags';tags.textContent=m.types.map(k=>({bonus:'Бонусное действие',action:'Действие',reaction:'Реакция',free:'Без расхода действия',passive:'Пассивное'})[k]||k).join(' · ');row.append(tags);
+        const label=document.createElement('label'),pick=document.createElement('select');label.append(document.createTextNode('Режим '),pick);
+        for(const x of modes)pick.add(new Option(x.label,x.id,false,x.id===m.id));
+        pick.onchange=()=>{try{localStorage.setItem(key,JSON.stringify({...state,model:pick.value}));renderDrawer();}catch(e){alert(e.message);}};
+        const title=document.createElement('b'),note=document.createElement('small');title.textContent=m.label;note.textContent=m.note;panel.append(label,title,note);
+        const send=(r)=>{const crit=r?.critical&&!!document.getElementById('tm-critical')?.checked;let formula=r?.formula||'';
+            if(r?.kind==='attack'){const base=calcStats(c),manual=document.getElementById('tm-roll-mode')?.value||rollMode;formula=(manual==='adv'?'2d20kh1':manual==='dis'?'2d20kl1':'1d20')+fmt(base.pb+base.mods.int);}
+            else if(crit)formula=doubleDamageDice(formula);
+            let cmd='&{template:default} {{name='+safeRollText(f.name+' · '+m.label)+'}}';if(formula)cmd+=' {{'+r.label+'=[['+formula+']]}}';cmd+=spellChatField('Условия',m.note);if(r?.kind==='attack')cmd+=spellChatField('Расчёт','Интеллект '+fmt(calcStats(c).mods.int)+' · владение '+fmt(calcStats(c).pb));
+            const old=journalContext;journalContext={name:f.name+' · '+m.label,groupName:f.name,groupKey:'tactical:'+f.id+':'+m.id,phase:r?.kind||'feature',record:true};try{pushRoll(cmd,f.name,r?.kind||'feature');}finally{journalContext=old;}
+        };
+        for(const r of m.rolls.length?m.rolls:[{label:'Отправить эффект в чат'}]){const b=document.createElement('button');b.type='button';b.className='tm-rb';b.textContent=r.label+(r.formula?' · '+r.formula:'');addSheetHint(b,m.note);b.onclick=()=>send(r);panel.append(b);}
+        row.append(panel);
+    }
     function mountGrantedFeature(row,c,g,f){
         const name=featureNormalize(f.name),family=/-armorer-/.test(g.id)&&name==='арканний обладунок'?'armorer':/-soulknife-/.test(g.id)&&name==='психічні клинки'?'soulknife':/-beast-tce$/.test(g.id)&&name==='форма звіра'?'beast':/-astral-self-tce$/.test(g.id)&&name==='руки астрального я'?'astral':'';if(!family)return;
         const profiles=grantedAttackProfiles(c,calcStats(c)).filter(x=>x.family===family);if(!profiles.length)return;
@@ -3596,7 +3654,7 @@
         const wpns = equip.filter(i => i?.data?.wpn && (!eq.enabled || i.eqId===eq.main || i.eqId===eq.off));
         const rogueCls = classes.find(cl => cl.key === 'rogue');
         const fighterCls = classes.find(cl => cl.key === 'fighter');
-        const attackCount = Math.max(extraAttackCount(classes),armorAttackProfiles(activeChar,{classes}).some(p=>p.level>=5)?2:1);
+        const attackCount = Math.max(extraAttackCount(classes),collectCharacterFeatures(activeChar,classes).some(g=>g.type==='Подкласс'&&/-(armorer|battle-smith)-/.test(g.id)&&g.lvl>=5)?2:1);
         {
             h += '<div style="display:flex;flex-direction:column;gap:4px">';
             h += '<label style="font-size:11px">Количество атак: <select id="tm-attack-count" style="background:#27272a;color:#fff">'+Array.from({length:4},(_,i)=>'<option value="'+(i+1)+'">'+(i+1)+'</option>').join('')+'</select> (Extra Attack: '+attackCount+'; вручную для подклассов)</label>';
