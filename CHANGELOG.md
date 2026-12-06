@@ -1,3 +1,11 @@
+## v23.7
+
+- Add declarative modifier parameter selectors and dynamic operation resolution.
+- Add Divine Smite slot, edition and undead/fiend parameters; Precision, Trip, Menacing and Pushing Attack superiority dice; Rage damage and Stunning Strike save information.
+- Add independent target saving throw information output, without rolling on behalf of targets or applying conditions.
+- Warn about selecting multiple maneuvers; all resource expenditure and eligibility remain player-controlled.
+- Full script syntax and isolated smite scaling, critical maneuver damage and save DC smoke tests passed. Browser integration and broader subclass coverage remain pending.
+
 ## v23.6
 
 - Add reverse entry into the attack composer from supported spell cards and Rogue Sneak Attack features.
