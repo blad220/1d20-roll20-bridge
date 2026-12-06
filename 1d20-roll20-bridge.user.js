@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      22.4
-// @description  v22.4: subclass-granted armor weapons
+// @version      22.5
+// @description  v22.5: persistent dynamic feature cards
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -2680,7 +2680,7 @@
         const groups=collectCharacterFeatures(c,parseMulticlass(c));const el=(tag,text)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;return n;};
         const root=el('div');root.className='tm-feature-catalog';const key='tm_feature_custom_v1:'+resourceKey(c);let custom={};try{custom=JSON.parse(localStorage.getItem(key)||'{}')||{};}catch(_){}
         const safeFormula=f=>validFormula(f)&&f.length<=120;
-        for(const g of groups){const d=el('details');d.className='tm-feature-group';const summary=el('summary',g.type+' · '+g.name);const count=el('span',String(g.rows.length));count.className='tm-group-count';summary.append(count);d.append(summary);const groupKey=resourceKey(c)+'|'+g.type+'|'+g.name+'|'+g.edition;d.dataset.featureGroup=groupKey;d.open=featureDisclosureState.get(groupKey)===true;d.addEventListener('toggle',()=>{if(d.isConnected)featureDisclosureState.set(groupKey,d.open);});for(const f of g.rows){const row=el('div');row.className='tm-weapon-card';if(g.type==='Класс'){row.dataset.featureClass=g.id.replace(/-(?:x?phb)$/,'');row.dataset.featureName=featureNormalize(f.name);row.dataset.featureEdition=g.edition;}const h=el('strong',f.name);addSheetHint(h,(f.level?'Уровень класса: '+f.level+'\n':'')+g.name+' · '+g.edition+'\nСписок из базы конструктора 1d20. Полное описание не предоставлено.');row.append(h);const cfg={...featureDefaults(g,f),...(custom[f.id]||{})};if(Object.hasOwn(custom[f.id]||{},'damage'))row.dataset.customDamage='true';row.insertAdjacentHTML('beforeend',spellQuickFacts(cfg));
+        for(const g of groups){const d=el('details');d.className='tm-feature-group';const summary=el('summary',g.type+' · '+g.name);const count=el('span',String(g.rows.length));count.className='tm-group-count';summary.append(count);d.append(summary);const groupKey=resourceKey(c)+'|'+g.type+'|'+g.name+'|'+g.edition;d.dataset.featureGroup=groupKey;d.open=featureDisclosureState.get(groupKey)===true;d.addEventListener('toggle',()=>{if(d.isConnected)featureDisclosureState.set(groupKey,d.open);});for(const f of g.rows){const row=el('div');row.className='tm-weapon-card';if(g.type==='Класс'){row.dataset.featureClass=g.id.replace(/-(?:x?phb)$/,'');row.dataset.featureName=featureNormalize(f.name);row.dataset.featureEdition=g.edition;}const h=el('strong',f.name);addSheetHint(h,(f.level?'Уровень класса: '+f.level+'\n':'')+g.name+' · '+g.edition+'\nСписок из базы конструктора 1d20. Полное описание не предоставлено.');row.append(h);const cfg={...featureDefaults(g,f),...(custom[f.id]||{})};if(Object.hasOwn(custom[f.id]||{},'damage'))row.dataset.customDamage='true';row.insertAdjacentHTML('beforeend',spellQuickFacts(cfg));mountGrantedFeature(row,c,g,f);
             let original='';const fallback=h.dataset.tmTooltip||h.title;if(cfg.note)addSheetHint(h,cfg.note);const getOriginal=async()=>{if(original)return original;const html=await fetchFeaturePage(g);original=html?featureSectionText(html,f.name,f.level):'';addSheetHint(h,cfg.note||original||fallback+'\nТочный раздел справочника не найден.');return original;};
             const loadHint=()=>{if(!cfg.note)void getOriginal();};h.addEventListener('pointerenter',loadHint);h.addEventListener('focusin',loadHint);
             const send=async(label,formula)=>{const description=await getOriginal()||usableReferenceText(cfg.note,f.name);let cmd='&{template:default} {{name='+chatSpellText(f.name,120)+'}}'+spellChatField('Особенность',g.name);if(formula)cmd+=' {{'+label+'=[['+formula+']]}}';if(description)cmd+=spellChatField('Описание',description,2200);else if(!formula)return alert('Описание недоступно. Сообщение не отправлено.');else cmd+=spellChatField('Справка','Описание недоступно; использована настроенная формула.');pushRoll(cmd,f.name,'feature');};
@@ -2852,6 +2852,7 @@
     function spellDetailKey(e){const card=e.closest('.tm-spell');return [card?.closest('.tm-major-section')?.dataset.section,card?.querySelector('[data-slug]')?.dataset.slug||card?.dataset.gearSpellKey,e.classList.contains('tm-spell-description')?'description':'other',e.classList.contains('tm-spell-description')?'':e.querySelector('summary')?.textContent].join('|');}
     let sheetActionFilter='all';
     function sheetCompactPref(){try{return localStorage.getItem('tm_sheet_compact_v1')!=='0';}catch(_){return false;}}
+    function cardActionTypes(card){return card.dataset.actionTypes?.split(/\s+/).filter(Boolean)||[cardActionType(card)];}
     function cardActionType(card){if(card.matches('.tm-unarmed-card,.tm-granted-card'))return 'weapon';if(card.matches('.tm-weapon-card')&&card.querySelector(':scope > .tm-weapon-actions [data-weapon-roll]'))return 'weapon';const fact=card.querySelector(':scope > .tm-spell-quickfacts > .tm-fact-cast');if(!fact)return 'unknown';for(const k of ['action','bonus','reaction','passive','free'])if(fact.classList.contains('tm-fact-'+k))return k;return 'other';}
     function mountUnifiedCards(d){
         const bar=document.createElement('div');bar.className='tm-sheet-viewbar';bar.innerHTML='<label><input type="checkbox" class="tm-global-compact"> Компактный лист</label><label>Активация <select class="tm-action-filter" aria-label="Фильтр по типу активации"><option value="all">Все</option><option value="action">Действие</option><option value="weapon">Атаки оружием</option><option value="bonus">Бонусное</option><option value="reaction">Реакция</option><option value="free">Свободное</option><option value="passive">Пассивно</option><option value="other">Другое время</option><option value="unknown">Не указано</option></select></label>';d.prepend(bar);
@@ -2860,7 +2861,7 @@
         const parents=new Set(cards.filter(c=>c.matches('.tm-weapon-card')).map(c=>c.parentElement));
         for(const parent of parents){let grid=null;for(const child of [...parent.children]){if(!cards.includes(child)){grid=null;continue;}if(!grid){grid=document.createElement('div');grid.className='tm-unified-grid';parent.insertBefore(grid,child);}grid.append(child);}}
         for(const card of cards){card.dataset.actionType=cardActionType(card);for(const b of card.querySelectorAll(':scope > button'))if(/^(Настроить|Справочник)$/.test(b.textContent.trim()))b.classList.add('tm-card-secondary');const more=document.createElement('button');more.type='button';more.className='tm-rb tm-card-more';more.textContent='ⓘ';more.title='Подробнее';more.setAttribute('aria-label','Подробнее');more.setAttribute('aria-expanded','false');more.onclick=()=>{const expanded=card.classList.toggle('tm-card-expanded');more.textContent=expanded?'▴':'ⓘ';more.title=expanded?'Свернуть':'Подробнее';more.setAttribute('aria-label',more.title);more.setAttribute('aria-expanded',String(expanded));};card.append(more);}
-        const apply=()=>{d.classList.toggle('tm-sheet-compact',compact.checked);const spellList=d.querySelector('#tm-spell-list');if(spellList)spellList.classList.toggle('tm-spell-compact',compact.checked||!!d.querySelector('#tm-spell-compact')?.checked);for(const card of cards){const nested=card.querySelector('.tm-weapon-card');const type=card.dataset.actionType;card.classList.toggle('tm-action-filtered',sheetActionFilter!=='all'&&type!==sheetActionFilter&&!nested);const entry=card.closest('.tm-spell-entry');if(entry)entry.classList.toggle('tm-action-filtered',sheetActionFilter!=='all'&&type!==sheetActionFilter);} };
+        const apply=()=>{d.classList.toggle('tm-sheet-compact',compact.checked);const spellList=d.querySelector('#tm-spell-list');if(spellList)spellList.classList.toggle('tm-spell-compact',compact.checked||!!d.querySelector('#tm-spell-compact')?.checked);for(const card of cards){const nested=card.querySelector('.tm-weapon-card');const type=card.dataset.actionType;card.classList.toggle('tm-action-filtered',sheetActionFilter!=='all'&&!cardActionTypes(card).includes(sheetActionFilter)&&!nested);const entry=card.closest('.tm-spell-entry');if(entry)entry.classList.toggle('tm-action-filtered',sheetActionFilter!=='all'&&type!==sheetActionFilter);} };
         compact.onchange=()=>{try{localStorage.setItem('tm_sheet_compact_v1',compact.checked?'1':'0');}catch(_){}apply();};filter.onchange=()=>{sheetActionFilter=filter.value;apply();};apply();
     }
     const dashboardGroups=[['action','Основные действия','#93c5fd'],['weapon','Атаки оружием','#fca5a5'],['bonus','Бонусные действия','#6ee7b7'],['reaction','Реакции','#fdba74'],['free','Свободные действия','#d8b4fe'],['passive','Пассивные способности','#cbd5e1'],['other','Другое время','#a5b4fc'],['unknown','Активация не указана','#a1a1aa']];
@@ -3199,11 +3200,37 @@
         const parts=[[STATS[stat],stats.mods[stat]],['Бонус владения',stats.pb],['Улучшенный арсенал',row.bonus],['Доп. бонус оружия',manual],['Экипировка',attackGear]];
         return {parts,attack:parts.reduce((n,x)=>n+x[1],0),damage:row.dice+fmt(stats.mods[stat]+row.bonus+manual+damageGear),detail:rollDetail(['Базовый урон: '+row.dice,STATS[stat]+' '+fmt(stats.mods[stat]),'Улучшенный арсенал '+fmt(row.bonus),'Доп. бонус оружия '+fmt(manual),'Экипировка '+fmt(damageGear)])};
     }
-    function grantedAttackCards(c,stats){
-        return grantedAttackProfiles(c,stats).map(row=>{
-            const p=grantedAttackCalculation(c,stats,row,null),fallback=row.kind==='ranged'?'dex':'str';
-            return '<article class="tm-weapon-card tm-granted-card" data-granted-id="'+row.id+'"><strong title="'+esc(row.note)+'">'+esc(row.name)+'</strong><small>Арканный доспех · '+esc(row.model)+' · '+row.edition+' · '+esc(row.type)+'</small><div>'+esc(row.note)+'</div><label>Характеристика <select data-granted-stat><option value="int">Интеллект</option><option value="'+fallback+'">'+STATS[fallback]+'</option></select></label> <label>Доп. бонус оружия <input data-granted-bonus type="number" min="-20" max="20" step="1" value="0" style="width:55px"></label><div class="tm-weapon-actions"><button type="button" class="tm-rb" data-granted-roll="attack">🎯 Попадание · '+esc(spellAttackFormula(c,p.attack,rollMode,row.kind).formula)+'</button><button type="button" class="tm-rb" data-granted-roll="damage">🎲 Урон · '+esc(p.damage)+'</button>'+(row.extra?'<button type="button" class="tm-rb" data-granted-roll="extra">Доп. урон · '+row.extra+'</button>':'')+'</div></article>';
-        }).join('');
+    function dynamicFeatureKey(c,id){return 'tm_dynamic_feature_v1:'+JSON.stringify([resourceKey(c),id]);}
+    function dynamicFeatureState(c,id){try{return JSON.parse(localStorage.getItem(dynamicFeatureKey(c,id))||'{}')||{};}catch(_){return {};}}
+    function mountGrantedFeature(row,c,g,f){
+        if(!/artificer-.*-armorer-/.test(g.id)||featureNormalize(f.name)!=='арканний обладунок')return;
+        const profiles=grantedAttackProfiles(c,calcStats(c));if(!profiles.length)return;
+        const state=dynamicFeatureState(c,f.id),p=profiles.find(x=>x.id===state.model)||profiles[0],fallback=p.kind==='ranged'?'dex':'str',prefs=state[p.id]||{};
+        row.classList.add('tm-granted-card');row.dataset.grantedId=p.id;
+        row.dataset.actionTypes='weapon action passive'+(p.id==='guardian'&&p.edition==='2014'?' bonus':'');
+        const panel=document.createElement('div');panel.className='tm-dynamic-feature';
+        const tags=document.createElement('div');tags.className='tm-spell-tags';tags.textContent=['Оружие',p.kind==='ranged'?'Дальний бой':'Ближний бой','Действие: атака','Пассивное',...(p.id==='guardian'&&p.edition==='2014'?['Бонусное действие']:[])].join(' · ');row.append(tags);
+        panel.innerHTML='<label>Модель обладунку <select data-dynamic-model>'+profiles.map(x=>'<option value="'+x.id+'"'+(x.id===p.id?' selected':'')+'>'+esc(x.model)+'</option>').join('')+'</select></label><div><b>'+esc(p.name)+'</b> · '+esc(p.type)+'</div><small>'+esc(p.note)+'</small><div><label>Характеристика <select data-granted-stat><option value="int">Интеллект</option><option value="'+fallback+'">'+STATS[fallback]+'</option></select></label> <label>Доп. бонус <input data-granted-bonus type="number" min="-20" max="20" step="1" style="width:55px"></label></div><div class="tm-weapon-actions"><button type="button" class="tm-rb" data-granted-roll="attack">🎯 Попадание</button><button type="button" class="tm-rb" data-granted-roll="damage">🎲 Урон</button>'+(p.extra?'<button type="button" class="tm-rb" data-granted-roll="extra">Доп. урон</button>':'')+'</div>';
+        row.append(panel);
+        const model=panel.querySelector('[data-dynamic-model]'),stat=panel.querySelector('[data-granted-stat]'),bonus=panel.querySelector('[data-granted-bonus]');
+        stat.value=prefs.stat===fallback?fallback:'int';bonus.value=String(Math.max(-20,Math.min(20,Number(prefs.bonus)||0)));
+        const save=()=>{state.model=model.value;state[p.id]={stat:stat.value,bonus:Number(bonus.value)||0};try{localStorage.setItem(dynamicFeatureKey(c,f.id),JSON.stringify(state));}catch(e){alert('Не удалось сохранить модель: '+e.message);return;}renderDrawer();};
+        for(const n of [model,stat,bonus])n.addEventListener('change',save);
+        for(const b of panel.querySelectorAll('[data-granted-roll]'))b.onclick=()=>rollGrantedFeature(c,row,b.dataset.grantedRoll);
+        const note=document.createElement('div');
+        note.textContent=p.id==='guardian'?(p.edition==='2014'?'Захисне поле: бонусное действие, временные HP = уровень изобретателя; число применений = бонус владения.':'Защитные свойства модели — см. описание подкласса.'):p.id==='infiltrator'?'Пассивно: скорость +5 фт.; преимущество Скрытности, с учётом помехи доспеха.':'Особые свойства модели — см. описание подкласса.';
+        panel.append(note);
+    }
+    function rollGrantedFeature(c,card,kind){
+        const stats=calcStats(c),row=grantedAttackProfiles(c,stats).find(x=>x.id===card?.dataset.grantedId);if(!row)return;
+        const p=grantedAttackCalculation(c,stats,row,card),attack=kind==='attack',extra=kind==='extra',phase=attack?'attack':'damage';
+        const count=extra?1:Math.max(1,Math.min(4,Math.floor(Number(document.getElementById('tm-attack-count')?.value)||1)));
+        const critical=!attack&&!!document.getElementById('tm-critical')?.checked,r=spellAttackFormula(c,p.attack,document.getElementById('tm-roll-mode')?.value||rollMode,row.kind),base=extra?row.extra:p.damage;
+        const formula=attack?r.formula:critical?doubleDamageDice(base):base,field=attack?'Атака':'Урон · '+row.type,title=row.name+' · '+(attack?'попадание':extra?'доп. урон':'урон')+(critical?' (крит.)':'');
+        let cmd='&{template:default} {{name='+safeRollText(c.charName||'Герой')+': '+safeRollText(title)+'}}';
+        for(let i=1;i<=count;i++)cmd+=' {{'+field+(count>1?' '+i:'')+'=[['+formula+']]}}';
+        cmd+=spellChatField('Расчёт',attack?attackDetail(c,r,p.parts,row.kind):extra?'Дополнительная кость '+row.extra:p.detail)+spellChatField('Особенность',row.note);
+        const old=journalContext;journalContext={name:title,groupName:row.name,groupKey:'granted:armorer:'+row.id,phase};try{return pushRoll(cmd,title,phase);}finally{journalContext=old;}
     }
     function unarmedProfile(c,stats,monkMode=false){
         const monk=stats.classes.find(cl=>cl.key==='monk');
@@ -3283,7 +3310,7 @@
             const origin=src.closest('.tm-feature-group')?.querySelector('summary')?.textContent||src.closest('.tm-weapon-card')?.parentElement.closest('.tm-weapon-card')?.querySelector('strong')?.textContent||src.querySelector('header small')?.textContent||(spell?'Магия':src.closest('[data-section=attacks]')?'Атаки':'Особенности');
             const anchor=src.querySelector('[data-eqid],[data-slug],[data-gear-id],[data-gear-spell-id]');
             const model=dashboardActionModel({name,origin,spell,kind:cardActionType(src),gearSpellKey:src.dataset.gearSpellKey||'',eqid:anchor?.dataset.eqid||'',slug:anchor?.dataset.slug||'',ability:anchor?.dataset.ability||'',gearId:anchor?.dataset.gearId||'',search:src.closest('.tm-spell-entry')?.dataset.search||''},keyCounts);
-            models.push({model,heading,buttons,tabs:[...src.querySelectorAll('.tm-slot-tab')].filter(own),facts:src.querySelector(':scope > .tm-spell-quickfacts'),tags:src.querySelector(':scope > .tm-spell-tags'),result:src.querySelector(':scope > .tm-spell-result')});
+            model.types=cardActionTypes(src);models.push({model,heading,buttons,dynamic:src.querySelector(':scope > .tm-dynamic-feature'),tabs:[...src.querySelectorAll('.tm-slot-tab')].filter(own),facts:src.querySelector(':scope > .tm-spell-quickfacts'),tags:src.querySelector(':scope > .tm-spell-tags'),result:src.querySelector(':scope > .tm-spell-result')});
         }return models;
     }
     function mountActionDashboard(d,c){
@@ -3305,7 +3332,7 @@
         const entries=[];
         const makeProxy=(source,label,id)=>{const b=el('button','tm-rb',label||source.textContent.trim());b.type='button';b.disabled=source.disabled;const hint=source.dataset.tmTooltip||source.title;if(hint){addSheetHint(b,hint);liveHintSources.set(b,source);}b.onclick=()=>{if(source.isConnected&&!source.disabled){if(!source.matches('.tm-spell-share')&&!/описание|справочник/i.test(source.textContent)){state.recent=[id,...state.recent.filter(x=>x!==id)].slice(0,12);save();}const previous=journalContext;const src=source.closest('.tm-spell,.tm-weapon-card');const desc=source.matches('.tm-spell-share,[data-gear-spell-roll=info]')||/^Описание(?: в чат)?$/.test(source.textContent.trim());const durationText=src?.querySelector('.tm-fact-duration');journalContext={skip:desc,record:!desc,name:src?.querySelector('strong')?.textContent.trim()||source.textContent.trim(),duration:/применить|активировать/i.test(source.textContent)?journalDuration(durationText?.dataset.tmTooltip||durationText?.title||durationText?.textContent):0};try{invokeRollAction(source);}finally{journalContext=previous;}if(root.isConnected)update();}};return b;};
         for(const binding of collectDashboardActions(d)){
-            const {model,heading,buttons,tabs,facts,tags,result}=binding;
+            const {model,heading,buttons,tabs,facts,tags,result,dynamic}=binding;
             const {id,name,kind,origin}=model;const group=groups.get(kind)||groups.get('unknown'),card=el('article','tm-dashboard-card');card.dataset.kind=kind;const title=el('strong','',name);const hint=heading.dataset.tmTooltip||heading.title;if(hint){addSheetHint(title,hint);title.tabIndex=0;}card.append(title);
             title.title=[title.title,origin].filter(Boolean).join('\n');title.tabIndex=0;
             liveHintSources.set(title,heading);
@@ -3316,6 +3343,7 @@
             card.addEventListener('dragstart',e=>{if(quick!=='favorites'||!state.favorites.includes(id)){e.preventDefault();return;}dragId=id;e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',id);});card.addEventListener('dragend',()=>{dragId='';});card.addEventListener('dragover',e=>{if(dragId&&quick==='favorites')e.preventDefault();});card.addEventListener('drop',e=>{if(!dragId||quick!=='favorites')return;e.preventDefault();state.favorites=dashboardReorder(state.favorites,dragId,id);dragId='';save();update();});
             if(facts){const copy=facts.cloneNode(true);copy.querySelectorAll('[data-tm-tooltip]').forEach(n=>n.title=n.dataset.tmTooltip);card.append(copy);}
             if(tags)card.append(tags.cloneNode(true));
+            if(dynamic){for(const src of dynamic.querySelectorAll('select,input')){const label=el('label','','');label.append(document.createTextNode((src.closest('label')?.firstChild?.textContent||'')+' '));const copy=src.cloneNode(true);copy.value=src.value;copy.onchange=()=>{src.value=copy.value;src.dispatchEvent(new Event('change',{bubbles:true}));};label.append(copy);card.append(label);}const info=el('small','',dynamic.querySelector('b')?.textContent+' · '+(dynamic.querySelector('small')?.textContent||''));card.append(info);}
             if(tabs.length){const select=el('select');select.setAttribute('aria-label','Уровень применения: '+name);tabs.forEach((b,i)=>select.add(new Option(b.textContent.trim(),String(i),false,b.getAttribute('aria-pressed')==='true')));select.onchange=()=>tabs[Number(select.value)]?.click();card.append(select);}
             if(result)card.append(result.cloneNode(true));
             const controls=el('div','tm-dashboard-controls');
@@ -3323,7 +3351,7 @@
             if(controls.childElementCount)card.append(controls);
             const damageSource=buttons.find(b=>b.dataset.weaponRoll==='damage');if(damageSource){mountWeaponTraits(card,c,damageSource);mountWeaponOptions(card,c,damageSource);}
 
-            group.grid.append(card);entries.push({card,kind,id,star,group,text:model.text});
+            group.grid.append(card);entries.push({card,kind,types:model.types,id,star,group,text:model.text+(dynamic?' '+dynamic.textContent.toLowerCase():'')});
         }
         if(entries.some(x=>x.kind==='weapon')){
             const group=groups.get('action'),card=el('article','tm-dashboard-card');card.dataset.kind='action';
@@ -3335,7 +3363,7 @@
         }
         const special=el('details','tm-dashboard-group');special.open=true;special.style.setProperty('--group-color','#fbbf24');const specialTitle=el('summary','','Избранное'),specialGrid=el('div','tm-dashboard-grid');special.append(specialTitle,specialGrid);root.insertBefore(special,root.children[1]);
         const update=()=>{dashboardQuery=search.value;dashboardFilter=filter.value;dashboardQuick=quick;const q=dashboardQuery.trim().toLowerCase();const isSpecial=quick==='favorites'||quick==='recent';const order=quick==='favorites'?state.favorites:state.recent;let total=0;
-            for(const x of entries){const favored=state.favorites.includes(x.id);x.star.textContent=favored?'★':'☆';x.star.title=favored?'Убрать из избранного':'Добавить в избранное';x.star.setAttribute('aria-pressed',String(favored));x.star.setAttribute('aria-label',x.star.title);x.card.draggable=quick==='favorites'&&favored;x.card.hidden=!(isSpecial?order.includes(x.id):quick==='all'||x.kind===quick)||!x.text.includes(q);if(!x.card.hidden)total++;}
+            for(const x of entries){const favored=state.favorites.includes(x.id);x.star.textContent=favored?'★':'☆';x.star.title=favored?'Убрать из избранного':'Добавить в избранное';x.star.setAttribute('aria-pressed',String(favored));x.star.setAttribute('aria-label',x.star.title);x.card.draggable=quick==='favorites'&&favored;x.card.hidden=!(isSpecial?order.includes(x.id):quick==='all'||(x.types||[x.kind]).includes(quick))||!x.text.includes(q);if(!x.card.hidden)total++;}
             if(isSpecial){const byId=new Map(entries.map(x=>[x.id,x.card]));orderDashboardCards(specialGrid,order.map(id=>byId.get(id)).filter(Boolean));}else{const cardsByGroup=new Map();for(const x of entries){if(!cardsByGroup.has(x.group.grid))cardsByGroup.set(x.group.grid,[]);cardsByGroup.get(x.group.grid).push(x.card);}for(const [grid,cards] of cardsByGroup)orderDashboardCards(grid,cards);}special.hidden=!isSpecial;specialTitle.textContent=(quick==='favorites'?'Избранное · перетащи для сортировки':'Недавние действия')+' · '+total;
             for(const {g,grid,num} of groups.values()){const n=[...grid.children].filter(x=>!x.hidden).length;g.hidden=isSpecial||!n;num.textContent=String(n);if(n&&(q||quick!=='all'))g.open=true;}for(const [key,b] of chipButtons)b.setAttribute('aria-pressed',String(key===quick));count.textContent='Найдено: '+total;};search.oninput=update;filter.onchange=()=>{quick=filter.value;update();};d.append(root);update();mountCombatCenter(root,c);
     }
@@ -3554,7 +3582,6 @@
                 return '<article class="tm-weapon-card tm-unarmed-card"><strong title="'+esc(monkMode?'Используйте только при выполнении условий боевых искусств монаха.':'Доступно любому персонажу. Оружие не требуется.')+'">✊ '+label+'</strong>'+spellQuickFacts({castTime:'Атака в составе действия или иной способности'})+(p.wraps.bonus?'<small title="'+esc(p.wraps.name)+'">Обмотки: '+fmt(p.wraps.bonus)+' к попаданию и урону</small>':'')+'<div class="tm-weapon-actions"><button type="button" class="tm-rb"'+attrs+' data-unarmed-roll="attack">🎯 Попадание · '+esc(attack)+'</button><button type="button" class="tm-rb"'+attrs+' data-unarmed-roll="damage">🎲 Урон · '+esc(p.damage)+'</button></div></article>';
             };
             h+=unarmedCard(false);
-            h+=grantedAttackCards(activeChar,calcStats(activeChar));
             if(monkArtsState(activeChar,eq,classes).active)h+=unarmedCard(true);
             wpns.forEach(w => {
                 const {profile,kind,sneak}=weaponActionData(w,eq,{mods,pb,classes},activeChar);
