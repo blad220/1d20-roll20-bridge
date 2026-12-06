@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      22.7
-// @description  v22.7: companion and conditional feature modes
+// @version      22.8
+// @description  v22.8: ranger companion and hunter modes
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -3261,6 +3261,41 @@
                 mode('self','Переместить себя',['free'],'Перемещение на 5 фт.'+(lvl>=11?' Половинное укрытие до начала следующего хода.':''))
             ];
         }
+        if(/^ranger-.*-beast-master-/.test(g.id)&&name==='первісний супутник'&&modern){
+            const wis=st.mods.wis,save=8+pb+wis,attack={...roll('Попадание','1d20'+fmt(pb+wis),'attack'),attackStat:'wis'};
+            return [
+                mode('land','Зверь земли',['bonus','action'],'Скорость 40 фт., лазание 40 фт.; после разбега 20 фт. дополнительный 1d6 урона, при подходящих условиях цель падает.',[attack,roll('Урон','1d8'+fmt(2+wis),'damage',true),roll('Доп. урон разбега','1d6','damage',true)]),
+                mode('sea','Зверь моря',['bonus','action'],'Скорость 5 фт., плавание 60 фт.; захват при попадании, Сл освобождения '+save+'.',[attack,roll('Урон','1d6'+fmt(2+wis),'damage',true)]),
+                mode('sky','Зверь неба',['bonus','action'],'Скорость 10 фт., полёт 60 фт.; не провоцирует атаки при вылете из зоны досягаемости.',[attack,roll('Рубящий урон','1d4'+fmt(3+wis),'damage',true)])
+            ].map(m=>({...m,note:m.note+' КД '+(13+wis)+', макс. HP '+((m.id==='sky'?4:5)*(lvl+1))+'. Команда бонусным действием или вместо одной атаки.'+(lvl>=7?' Можно выбрать силовой тип урона вместо обычного.':'')+(lvl>=11?' Доступны два удара; дополнительный урон Метки охотника учитывайте отдельно.':'')}));
+        }
+        if(/^ranger-.*-drakewarden-/.test(g.id)){
+            const elements=['Кислотный','Холод','Огонь','Электрический','Яд'],save=8+pb+st.mods.wis;
+            if(name==='дрейк-супутник')return elements.map((type,i)=>mode('essence-'+i,type,['bonus','reaction'],'КД '+(14+pb)+', макс. HP '+(5+5*lvl)+', скорость 40 фт.'+(lvl>=7?' Полёт 40 фт.; сопротивление хозяина выбранной стихии.':'')+' Иммунитет дрейка: '+type+'. Усиление чужого попадания в пределах 30 фт. — реакция дрейка.',[
+                {...roll('Укус · попадание','1d20'+fmt(3+pb),'attack'),fixedAttack:3+pb},roll('Колющий урон','1d6'+fmt(pb),'damage',true),...(lvl>=7?[roll('Укус · '+type,(lvl>=15?2:1)+'d6','damage',true)]:[]),roll('Усиление удара · '+type,'1d6','damage',true)
+            ]));
+            if(name==='подих дрейка')return elements.map((type,i)=>mode('breath-'+i,type,['action'],'Конус 30 фт., спасбросок ЛОВ Сл '+save+'; при успехе половина урона. Одно бесплатное применение за длительный отдых или ячейка 3+.',[roll('Урон · '+type,lvl>=15?'10d6':'8d6','damage')]));
+            if(name==='досконалий зв’язок'||name==="досконалий зв'язок")return [mode('resistance','Рефлекторное сопротивление',['reaction'],'Когда вы или дрейк получаете урон и находитесь в пределах 30 фт. друг от друга, можно дать сопротивление этому урону. Применений: '+pb+' за длительный отдых.')];
+        }
+        if(/^ranger-.*-hunter-/.test(g.id)){
+            if(name==='здобич мисливця')return [
+                mode('colossus','Убийца колоссов',['free'],'При попадании по раненой цели, один раз за ход.',[roll('Доп. урон','1d8','damage',true)]),
+                mode('horde','Истребитель орды',['free','weapon'],'Дополнительная атака тем же оружием по другой цели рядом с первой. Используйте обычную кнопку оружия.'),
+                ...(!modern?[mode('giant','Убийца великанов',['reaction','weapon'],'После атаки по вам Большого или более крупного существа в пределах 5 фт. можно атаковать его реакцией. Используйте обычную кнопку оружия.')]:[])
+            ];
+            if(name==='захисні тактики')return [
+                mode('escape','Уход от орды',['passive'],'Провоцированные атаки против вас совершаются с помехой.'),
+                mode('multi','Защита от мультиатаки',['passive'],modern?'После попадания дальнейшие атаки этого существа по вам в текущем ходу с помехой.':'После попадания +4 КД против последующих атак этого существа в текущем ходу.'),
+                ...(!modern?[mode('will','Стальная воля',['passive'],'Преимущество спасбросков против испуга.')]:[])
+            ];
+            if(name==='неперевершена здобич мисливця'&&modern)return [mode('mark','Распространение метки',['free'],'Один раз за ход дополнительный урон Метки охотника по другой видимой цели в пределах 30 фт. от отмеченной.',[roll('Урон метки',lvl>=20?'1d10':'1d6','damage')])];
+            if(name==='множинна атака'&&!modern)return [mode('volley','Залп',['action','weapon'],'Дальнобойные атаки по выбранным целям в радиусе 10 фт. от точки; отдельный бросок оружия для каждой.'),mode('whirlwind','Вихревая атака',['action','weapon'],'Отдельная рукопашная атака по выбранным существам в пределах 5 фт.')];
+            if(name==='неперевершений захист мисливця')return modern?[mode('resist','Сопротивление',['reaction'],'Сопротивление полученному урону и дальнейшему урону этого типа до конца текущего хода.')]:[
+                mode('evasion','Уклонение',['passive'],'При подходящем спасброске ЛОВ: успех — 0 урона, провал — половина.'),
+                mode('stand','Против течения',['reaction'],'Если враг промахнулся рукопашной атакой, можно заставить его повторить атаку по другой подходящей цели.'),
+                mode('dodge','Невероятное уклонение',['reaction'],'Половина урона от попадания видимого атакующего.')
+            ];
+        }
         return [];
     }
     function mountTacticalFeature(row,c,g,f){
@@ -3274,9 +3309,9 @@
         pick.onchange=()=>{try{localStorage.setItem(key,JSON.stringify({...state,model:pick.value}));renderDrawer();}catch(e){alert(e.message);}};
         const title=document.createElement('b'),note=document.createElement('small');title.textContent=m.label;note.textContent=m.note;panel.append(label,title,note);
         const send=(r)=>{const crit=r?.critical&&!!document.getElementById('tm-critical')?.checked;let formula=r?.formula||'';
-            if(r?.kind==='attack'){const base=calcStats(c),manual=document.getElementById('tm-roll-mode')?.value||rollMode;formula=(manual==='adv'?'2d20kh1':manual==='dis'?'2d20kl1':'1d20')+fmt(base.pb+base.mods.int);}
+            if(r?.kind==='attack'){const base=calcStats(c),manual=document.getElementById('tm-roll-mode')?.value||rollMode;formula=(manual==='adv'?'2d20kh1':manual==='dis'?'2d20kl1':'1d20')+fmt(r.fixedAttack??(base.pb+base.mods[r.attackStat||'int']));}
             else if(crit)formula=doubleDamageDice(formula);
-            let cmd='&{template:default} {{name='+safeRollText(f.name+' · '+m.label)+'}}';if(formula)cmd+=' {{'+r.label+'=[['+formula+']]}}';cmd+=spellChatField('Условия',m.note);if(r?.kind==='attack')cmd+=spellChatField('Расчёт','Интеллект '+fmt(calcStats(c).mods.int)+' · владение '+fmt(calcStats(c).pb));
+            let cmd='&{template:default} {{name='+safeRollText(f.name+' · '+m.label)+'}}';if(formula)cmd+=' {{'+r.label+'=[['+formula+']]}}';cmd+=spellChatField('Условия',m.note);if(r?.kind==='attack')cmd+=spellChatField('Расчёт',r.fixedAttack!==undefined?'Сила спутника +3 · владение '+fmt(calcStats(c).pb):STATS[r.attackStat||'int']+' '+fmt(calcStats(c).mods[r.attackStat||'int'])+' · владение '+fmt(calcStats(c).pb));
             const old=journalContext;journalContext={name:f.name+' · '+m.label,groupName:f.name,groupKey:'tactical:'+f.id+':'+m.id,phase:r?.kind||'feature',record:true};try{pushRoll(cmd,f.name,r?.kind||'feature');}finally{journalContext=old;}
         };
         for(const r of m.rolls.length?m.rolls:[{label:'Отправить эффект в чат'}]){const b=document.createElement('button');b.type='button';b.className='tm-rb';b.textContent=r.label+(r.formula?' · '+r.formula:'');addSheetHint(b,m.note);b.onclick=()=>send(r);panel.append(b);}
