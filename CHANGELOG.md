@@ -1,3 +1,11 @@
+## v24.1
+
+- Separate selected attack-source variables (`attack.*`, `weapon.selected.*`) from modifier-providing item and ability variables (`source.item.*`, `source.ability.*`).
+- Add per-modifier source selection from linked inventory items and abilities, with preselection when entering the composer from a linked item card.
+- Preserve source selections in editable multi-hit drafts and show selected source names in calculation details.
+- Keep legacy `item.*` variables tied to the selected inventory weapon; unavailable source fields are not silently substituted.
+- Full script syntax and isolated alias separation test passed. Browser integration and full source-aware formula editor previews remain pending.
+
 ## v24.0
 
 - Add per-character persistent links between custom attack modifiers and catalog feature, spell, item and item ability cards.
