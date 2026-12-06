@@ -1,3 +1,11 @@
+## v23.1
+
+- Add a persistent per-character custom mode editor for catalog features, with independent roll buttons, descriptions, formula variable help and action tags.
+- Support up to 24 modes and 24 buttons per mode, optional critical damage dice and button-level filtering in sheet and quick action views.
+- Add JSON import/export and an opt-in override of built-in dynamic modes; disabling restores built-in behavior.
+- Custom mode buttons only send rolls and descriptions, without modifying actions, resources or health.
+- Built-in button-level filtering and inventory ability mode editing remain future work.
+
 ## v23.0
 
 - Add persistent user-defined Wild Shape profiles with manual stat-block AC, maximum HP, attack bonus and damage formula; provide Moon Druid level-dependent reference values.
