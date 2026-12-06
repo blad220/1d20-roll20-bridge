@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      23.4
-// @description  v23.4: shared attack context and manual attack composition
+// @version      23.5
+// @description  v23.5: declarative attack modifier registry
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -3561,47 +3561,65 @@
         const p=a.profile;
         return {id:'weapon:'+a.eqid,itemId:a.eqid,name:a.name,kind:a.kind,weapon:true,finesse:p.p.has('finesse'),attack:p.attack,mod:p.mod,damage:p.damage,type:DAMAGE_TYPES[a.weapon.data.damageType]||'Тип оружия',level:st.lvl};
     }
+    // Registry entries describe operations, not UI or character mutations.
+    function attackModifierRegistry(c,ctx,st){
+        const rogue=st.classes.find(x=>x.key==='rogue'),paladin=st.classes.find(x=>x.key==='paladin'),effects=activeEffectIds(c);
+        const damage=(id,name,formula,type,note,crit=true)=>({id,name,operations:[{kind:'damage',formula,type,crit}],note});
+        const attack=(id,name,formula,note)=>({id,name,operations:[{kind:'attackDice',formula}],note});
+        return [
+            {id:'true-strike',name:'Влучний удар (2024)',exclusive:'method',operations:[{kind:'ability'},{kind:'optionalRadiant' },...(ctx.level>=5?[{kind:'damage',formula:(ctx.level>=17?3:ctx.level>=11?2:1)+'d6',type:'Излучение'}]:[])],note:'Одна атака в составе магического действия; проверьте известность, стоимость и материальный компонент оружия.'+(ctx.weapon?'':' Безоружный удар обычно не подходит.')},
+            ...(rogue?[damage('sneak','Прихована атака',Math.ceil(rogue.lvl/2)+'d6','weapon',(!ctx.weapon||!(ctx.finesse||ctx.kind==='ranged')?'Оружие не подходит по стандартным условиям. ':'')+'Проверьте условия и лимит раз за ход.')]:[]),
+            ...(ctx.extra?[damage('granted-extra','Доп. урон особенности',ctx.extra,ctx.type,'Проверьте условие и лимит особенности.')]:[]),
+            damage('hex','Hex','1d6','Некротический',effects.has('hex')?'Проверьте, что цель проклята.':'Проверьте наличие заклинания и проклятие цели.'),
+            damage('mark','Hunter’s Mark','1d6','Выбранный тип метки','Проверьте редакцию, активную метку и цель.'),
+            attack('bless','Bless · Благословение','1d4','Проверьте, что благословение действует; не добавляйте повторно, если бонус уже включён в эффекты персонажа.'),
+            ...(paladin?[damage('smite','Divine Smite · базовая ячейка','2d8','Излучение','Проверьте редакцию, подходящее попадание, ячейку и доступность бонусного действия в 2024. Высшие ячейки и дополнительный урон по нежити/исчадиям задаются вручную.')]:[]),
+            {id:'manual-ability',name:'Замена характеристики (вручную)',exclusive:'method',operations:[{kind:'ability'}],note:'Проверьте разрешающую особенность, например Shillelagh или Hex Warrior. Меняется только модификатор, не кость оружия.'}
+        ];
+    }
     function composeAttack(ctx,options){
-        const mod=options.replaceAbility?options.abilityMod:ctx.mod,delta=mod-ctx.mod;
-        const parts=[{name:'Основной урон',formula:ctx.damage+(delta?fmt(delta):''),type:options.replaceAbility&&options.radiant?'Излучение':ctx.type}];
-        if(options.replaceAbility&&ctx.level>=5)parts.push({name:'Влучний удар',formula:(ctx.level>=17?3:ctx.level>=11?2:1)+'d6',type:'Излучение'});
-        for(const x of options.components)parts.push({...x});
-        return {attack:ctx.attack+delta,parts:parts.map(x=>({...x,formula:options.critical&&x.crit!==false?doubleDamageDice(x.formula):x.formula}))};
+        let attack=ctx.attack,damage=ctx.damage,type=ctx.type,abilityApplied=false;
+        const parts=[],attackDice=[],warnings=[];
+        for(const m of options.modifiers){
+            if(m.note)warnings.push(m.note);
+            for(const op of m.operations){
+                if(op.kind==='ability'&&!abilityApplied){const delta=options.abilityMod-ctx.mod;attack+=delta;if(delta)damage+=fmt(delta);abilityApplied=true;}
+                else if(op.kind==='optionalRadiant'&&options.radiant)type='Излучение';
+                else if(op.kind==='attackDice')attackDice.push(op.formula);
+                else if(op.kind==='damage')parts.push({name:m.name,formula:op.formula,type:op.type,crit:op.crit});
+            }
+        }
+        parts.unshift({name:'Основной урон',formula:damage,type});
+        for(const p of parts)if(p.type==='weapon')p.type=type;
+        return {attack,attackDice,warnings,parts:parts.map(p=>({...p,formula:options.critical&&p.crit!==false?doubleDamageDice(p.formula):p.formula}))};
     }
     function openAttackComposer(c,card){
         const ctx=attackContext(c,card);if(!ctx)return;
-        const st=calcStats(c),rogue=st.classes.find(x=>x.key==='rogue'),effects=activeEffectIds(c);
+        const st=calcStats(c),registry=attackModifierRegistry(c,ctx,st);
         const d=document.createElement('dialog');d.style.cssText='width:min(540px,94vw);max-height:85vh;overflow:auto;background:#24232d;color:#eee;border:1px solid #76678d;border-radius:10px;padding:16px';
         const el=(tag,t)=>{const n=document.createElement(tag);if(t!==undefined)n.textContent=t;return n;};
         const root=el('div');root.style.cssText='display:grid;gap:10px';d.append(root);
         root.append(el('h3',ctx.name+' · Комбинация'),el('small','Один удар. Выбор компонентов не расходует действия, заряды, HP или ресурсы.'));
         const select=(label,opts,value)=>{const l=el('label',label+' '),n=el('select');for(const [k,t] of opts)n.add(new Option(t,k));n.value=value;l.append(n);root.append(l);return n;};
         const check=(label,initial=false)=>{const l=el('label'),n=el('input');n.type='checkbox';n.checked=initial;l.append(n,document.createTextNode(' '+label));root.append(l);return n;};
-        const mode=select('Способ атаки',[['normal','Обычная атака'],['true','Влучний удар (2024)']],'normal');
+        const mode=select('Способ атаки',[['normal','Обычная атака'],...registry.filter(m=>m.exclusive==='method').map(m=>[m.id,m.name])],'normal');
         const ability=select('Заклинательная характеристика',Object.entries(STATS).filter(([k])=>['int','wis','cha'].includes(k)),['int','wis','cha'].includes(st.scStat)?st.scStat:'int');
         const radiant=check('Влучний удар: заменить основной тип урона на излучение',true);
         const roll=select('Режим броска',[['normal','Обычный'],['adv','Преимущество'],['dis','Помеха']],document.getElementById('tm-roll-mode')?.value||rollMode);
         const crit=check('Критическое попадание',!!document.getElementById('tm-critical')?.checked);
-        const components=[];
-        const add=(name,formula,type,note='',crit=true)=>{const input=check(name+' · '+formula);components.push({input,name,formula,type,note,crit});};
-        if(rogue)add('Прихована атака',Math.ceil(rogue.lvl/2)+'d6','Тип оружия',(!ctx.weapon||!(ctx.finesse||ctx.kind==='ranged')?'Оружие не подходит по стандартным условиям. ':'')+'Проверьте условия скрытой атаки и лимит раз за ход.');
-        if(ctx.extra)add('Доп. урон особенности',ctx.extra,ctx.type,'Проверьте условие и лимит особенности.');
-        add('Hex','1d6','Некротический',effects.has('hex')?'Проверьте, что цель проклята.':'Проверьте наличие заклинания и проклятие цели.');
-        add('Hunter’s Mark','1d6','Урон метки','Проверьте редакцию, активную метку и цель.');
+        const components=registry.filter(m=>!m.exclusive).map(m=>({modifier:m,input:check(m.name+' · '+m.operations.map(o=>o.formula||'').filter(Boolean).join(' + '))}));
         const custom=el('input');custom.placeholder='Доп. формула, например 2d8';root.append(custom);
         mountFormulaHelp(custom,c,ctx.itemId||'');
         const preview=el('div');preview.style.cssText='white-space:pre-wrap;padding:8px;border:1px solid #76678d;border-radius:6px';root.append(preview);
         const plan=()=>{
-            const selected=components.filter(x=>x.input.checked).map(({input,...x})=>x);
-            if(custom.value.trim())selected.push({name:'Ручной компонент',formula:compileFormula(custom.value,formulaVariables(c,ctx.itemId||'')),type:'По выбору игрока'});
-            const result=composeAttack(ctx,{replaceAbility:mode.value==='true',abilityMod:st.mods[ability.value],radiant:radiant.checked,critical:crit.checked,components:selected});
+            const selected=[...registry.filter(m=>m.id===mode.value),...components.filter(x=>x.input.checked).map(x=>x.modifier)];
+            if(custom.value.trim())selected.push({id:'manual',name:'Ручной компонент',operations:[{kind:'damage',formula:compileFormula(custom.value,formulaVariables(c,ctx.itemId||'')),type:'По выбору игрока'}]});
+            const result=composeAttack(ctx,{abilityMod:st.mods[ability.value],radiant:radiant.checked,critical:crit.checked,modifiers:selected});
             const attack=spellAttackFormula(c,result.attack,roll.value,ctx.kind,ctx.itemId||'');
-            const warnings=selected.map(x=>x.note).filter(Boolean);
-            if(mode.value==='true')warnings.push('True Strike 2024: одна атака в составе магического действия; проверьте известность, стоимость и материальный компонент оружия.'+(ctx.weapon?'':' Безоружный удар обычно не подходит.'));
-            return {...result,attackFormula:attack.formula,warnings};
+            return {...result,attackFormula:attack.formula+result.attackDice.map(f=>'+'+f).join('')};
         };
-        const refresh=()=>{ability.disabled=radiant.disabled=mode.value!=='true';try{const p=plan();preview.textContent='Попадание: '+p.attackFormula+'\n'+p.parts.map(x=>x.name+' · '+x.type+': '+x.formula).join('\n')+(p.warnings.length?'\n\nПроверьте:\n'+p.warnings.join('\n'):'');}catch(e){preview.textContent=e.message;}};
-        const send=kind=>{try{const p=plan(),title=ctx.name+' · '+(mode.value==='true'?'Влучний удар':'Комбинация');let cmd='&{template:default} {{name='+safeRollText(title)+'}}';if(kind==='attack')cmd+=' {{Попадание=[['+p.attackFormula+']]}}';else for(const [i,x] of p.parts.entries())cmd+=' {{'+chatSpellText(x.name+' · '+x.type,100)+' '+(i+1)+'=[['+x.formula+']]}}';cmd+=spellChatField('Расчёт',preview.textContent,1200);const old=journalContext;journalContext={name:title,groupName:title,groupKey:'composer:'+ctx.id,phase:kind,record:true};try{pushRoll(cmd,title,kind);}finally{journalContext=old;}}catch(e){alert(e.message);}};
+        const refresh=()=>{ability.disabled=mode.value==='normal';radiant.disabled=mode.value!=='true-strike';try{const p=plan();preview.textContent='Попадание: '+p.attackFormula+'\n'+p.parts.map(x=>x.name+' · '+x.type+': '+x.formula).join('\n')+(p.warnings.length?'\n\nПроверьте:\n'+p.warnings.join('\n'):'');}catch(e){preview.textContent=e.message;}};
+        const send=kind=>{try{const p=plan(),title=ctx.name+' · '+(registry.find(m=>m.id===mode.value)?.name||'Комбинация');let cmd='&{template:default} {{name='+safeRollText(title)+'}}';if(kind==='attack')cmd+=' {{Попадание=[['+p.attackFormula+']]}}';else for(const [i,x] of p.parts.entries())cmd+=' {{'+chatSpellText(x.name+' · '+x.type,100)+' '+(i+1)+'=[['+x.formula+']]}}';cmd+=spellChatField('Расчёт',preview.textContent,1200);const old=journalContext;journalContext={name:title,groupName:title,groupKey:'composer:'+ctx.id,phase:kind,record:true};try{pushRoll(cmd,title,kind);}finally{journalContext=old;}}catch(e){alert(e.message);}};
         for(const [label,fn] of [['Попадание',()=>send('attack')],['Урон',()=>send('damage')],['Закрыть',()=>d.close()]]){const b=el('button',label);b.type='button';b.onclick=fn;root.append(b);}
         root.addEventListener('input',refresh);root.addEventListener('change',refresh);refresh();d.addEventListener('close',()=>d.remove());document.body.append(d);d.showModal();
     }
