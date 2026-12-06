@@ -1,3 +1,11 @@
+## v23.8
+
+- Add a temporary sequence editor for up to four independently configured attacks, using the existing AttackComposer.
+- Support different current attack sources, methods, modifier parameters, roll modes and critical flags for individual attacks.
+- Edit or remove drafted attacks and send individual or grouped attack, damage and target save information with shared journal grouping.
+- Warn about repeated Sneak Attack, granted bonus damage, multiple Divine Smites and True Strike action-economy requirements; do not enforce or spend resources.
+- Full script syntax and isolated sequence-warning smoke tests passed. Browser integration remains untested; drafts are session-dialog only, and alternate granted weapon modes must be selected in their original cards.
+
 ## v23.7
 
 - Add declarative modifier parameter selectors and dynamic operation resolution.
