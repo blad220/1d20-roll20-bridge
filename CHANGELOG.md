@@ -1,3 +1,11 @@
+## v23.6
+
+- Add reverse entry into the attack composer from supported spell cards and Rogue Sneak Attack features.
+- Select a current attack source from inventory weapons, unarmed strikes and granted subclass weapons; preselect the originating modifier and spellcasting ability where available.
+- Support 2024 True Strike, both catalog editions of Bless, Hex and Hunter's Mark, and 2024 Divine Smite where the modifier exists. Do not treat 2014 True Strike as the 2024 weapon attack spell.
+- Retain independent roll controls and advisory eligibility warnings; opening the composer does not spend resources or change equipment.
+- Full script syntax and isolated True Strike edition routing tests passed. Browser integration and changing granted weapon modes directly in the source picker remain pending.
+
 ## v23.5
 
 - Extract attack modifier registry and ordered operation pipeline for ability replacement, optional radiant base damage, extra attack dice and typed damage.
