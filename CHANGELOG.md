@@ -1,3 +1,10 @@
+## v22.7
+
+- Add persistent tactical feature modes for Artillerist cannon, Arcane Firearm and detonation; Battle Smith defender and Arcane Jolt; and Swarmkeeper Gathered Swarm.
+- Support attack, damage, healing and information-only actions with edition-specific formulas, subclass level scaling and dynamic action tags.
+- Keep companion attack rolls independent of the owner's attack conditions; state and resources remain unchanged by these controls.
+- Include Battle Smith in Extra Attack hints. Two-cannon and full companion state management remain manual.
+
 ## v22.6
 
 - Extend dynamic feature cards to Soulknife psychic blades, Beast natural weapons and Astral Self arms.
