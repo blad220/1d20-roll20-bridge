@@ -1,3 +1,12 @@
+## v23.3
+
+- Reuse the custom mode editor for individual inventory items and their structured abilities, with independent persistent mode selection.
+- Expose item and ability formula variables and current values in the editor and roll calculation.
+- Preserve ability mode identity when editing or deleting other abilities via persisted identifiers; legacy abilities receive deterministic identifiers.
+- Surface configured modes in inventory and equipped-item action cards. Keep ordinary weapon attacks, spell entries, descriptions and explicit activation controls intact.
+- Mount equipped-item mode callbacks after generic roll binding. Mode rolls do not spend resources, charges, actions or HP.
+- Item modes require the existing equipped/attuned action visibility rules; browser integration testing remains pending.
+
 ## v23.2
 
 - Apply individual action-category tags to built-in granted attacks, tactical modes, bound weapons and Wild Shape attack buttons.
