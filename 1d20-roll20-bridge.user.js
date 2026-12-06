@@ -3548,7 +3548,7 @@
         const st=calcStats(c),g=grantedAttackProfiles(c,st).find(x=>x.id===card.dataset.grantedId);
         if(g){
             const p=grantedAttackCalculation(c,st,g,card),stat=card.querySelector('[data-granted-stat]')?.value||g.abilities[0],mod=st.mods[stat];
-            return {id:'granted:'+g.family+':'+g.id,name:g.name,kind:g.kind,weapon:g.family!=='astral',finesse:g.family==='soulknife',attack:p.attack,mod,damage:g.dice+fmt(mod+g.bonus+Number(card.querySelector('[data-granted-bonus]')?.value||0)+(st.gearBonuses?.damage||0)),type:g.type,extra:g.extra||'',note:g.note,stat,level:st.lvl};
+            return {id:'granted:'+g.family+':'+g.id,name:g.name,kind:g.kind,weapon:g.family!=='astral',finesse:g.family==='soulknife',attack:p.attack,mod,damage:p.damage,type:g.type,extra:g.extra||'',note:g.note,stat,level:st.lvl};
         }
         const u=card.querySelector('[data-unarmed-roll=attack]');
         if(u){
