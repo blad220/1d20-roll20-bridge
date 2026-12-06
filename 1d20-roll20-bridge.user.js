@@ -3729,7 +3729,7 @@
         const spells={'true-strike':['true-strike-xphb'],bless:['bless-phb','bless-xphb'],hex:['hex-phb','hex-xphb'],mark:['hunters-mark-phb','hunters-mark-xphb'],smite:['divine-smite-xphb']};
         const candidates=spells[m.id]||[];
         const slug=candidates.find(k=>edition&&k.endsWith(edition==='2024'?'-xphb':'-phb'));
-        const selected=slug||(candidates.length===1?candidates[0]:'');
+        const selected=slug||(!edition&&candidates.length===1?candidates[0]:'');
         if(selected){
             const info=await resolveSpellDescription(selected,spellInfo(selected));
             const text=usableReferenceText(info.description,m.name);
@@ -3777,7 +3777,7 @@
             let generation=0,lastKey='',lastResult=null;
             const render=async()=>{
                 const m=getModifier();if(!m)return;
-                const sourceKey=getSource(),edition=referenceEdition.value,key=JSON.stringify([m.id,sourceKey,edition]);
+                const sourceKey=getSource(),edition=m.id==='true-strike'?'2024':referenceEdition.value,key=JSON.stringify([m.id,sourceKey,edition]);
                 if(lastKey===key&&lastResult&&host.querySelector('button'))return;
                 const token=++generation;lastKey=key;lastResult=null;
                 host.textContent=(m.note||'')+'\n\nЗагрузка описания…';
