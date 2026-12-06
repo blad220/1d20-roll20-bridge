@@ -1,3 +1,11 @@
+## v24.2
+
+- Replace the sequence-oriented composer with compact independent attack and damage tabs and shared attack methods/modifiers.
+- Add inline modifier formulas, help disclosures, conditional parameter controls, selected modifier counts and collapsible calculation warnings.
+- Keep the dialog open for repeated manual rolls; preserve selections when switching tabs; separate attack-only and damage-only calculation paths.
+- Remove the multi-hit sequence editor and its entry buttons. No attack templates added.
+- Full script syntax and isolated modifier phase classification tests passed. Browser layout, full source descriptions and journal action counters remain pending.
+
 ## v24.1
 
 - Separate selected attack-source variables (`attack.*`, `weapon.selected.*`) from modifier-providing item and ability variables (`source.item.*`, `source.ability.*`).
