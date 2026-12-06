@@ -1,3 +1,10 @@
+## v23.0
+
+- Add persistent user-defined Wild Shape profiles with manual stat-block AC, maximum HP, attack bonus and damage formula; provide Moon Druid level-dependent reference values.
+- Add Dragonborn breath weapon modes for PHB 2014, PHB 2024 and Fizban variants, with character-level scaling and Constitution-based save DC.
+- Add natural attack cards for Tabaxi, Aarakocra, Leonin, Tortle, Lizardfolk and Minotaur catalog features.
+- Keep all transformations, health and resource changes player-controlled. No automatic monster-stat-block import or full transformation overlay.
+
 ## v22.9
 
 - Add persistent inventory weapon selection to Hex Warrior, Battle Ready and Pact of the Blade feature controls.
