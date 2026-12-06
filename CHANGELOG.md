@@ -1,3 +1,11 @@
+## v24.0
+
+- Add per-character persistent links between custom attack modifiers and catalog feature, spell, item and item ability cards.
+- Support multiple modifier links per card and reuse the existing source picker and AttackComposer for each linked modifier.
+- Preserve standalone actions, existing modes and manual resource control. Hide link and modifier editor buttons from the quick action dashboard.
+- Preserve item ability links using existing mode identities; identify ordinary spells by slug and casting ability.
+- Full script syntax and isolated link normalization test passed. Browser integration, full legacy attack migration and modifier-provided item formula context remain pending.
+
 ## v23.9
 
 - Add a per-character custom attack modifier editor with up to 40 modifiers and 12 operations per modifier, plus JSON import/export.
