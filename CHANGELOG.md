@@ -1,3 +1,11 @@
+## v22.8
+
+- Add 2024 Beast Master Primal Companion modes for land, sea and sky, with scaling AC, maximum HP, attack and damage formulas.
+- Add Drakewarden elemental companion and breath modes, scaling bite damage, infused strikes and resistance information.
+- Add Hunter prey, defensive tactics and higher-level feature modes for both editions.
+- Support tactical attack formulas using Wisdom or companion-specific attack modifiers rather than always Intelligence.
+- Keep selections persistent and all state changes manual. Legacy Beast Master stat blocks and individual companion HP tracking remain unsupported.
+
 ## v22.7
 
 - Add persistent tactical feature modes for Artillerist cannon, Arcane Firearm and detonation; Battle Smith defender and Arcane Jolt; and Swarmkeeper Gathered Swarm.
