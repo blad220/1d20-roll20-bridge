@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      22.8
-// @description  v22.8: ranger companion and hunter modes
+// @version      22.9
+// @description  v22.9: selected weapon ability variants and Hexblade features
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -2680,7 +2680,7 @@
         const groups=collectCharacterFeatures(c,parseMulticlass(c));const el=(tag,text)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;return n;};
         const root=el('div');root.className='tm-feature-catalog';const key='tm_feature_custom_v1:'+resourceKey(c);let custom={};try{custom=JSON.parse(localStorage.getItem(key)||'{}')||{};}catch(_){}
         const safeFormula=f=>validFormula(f)&&f.length<=120;
-        for(const g of groups){const d=el('details');d.className='tm-feature-group';const summary=el('summary',g.type+' · '+g.name);const count=el('span',String(g.rows.length));count.className='tm-group-count';summary.append(count);d.append(summary);const groupKey=resourceKey(c)+'|'+g.type+'|'+g.name+'|'+g.edition;d.dataset.featureGroup=groupKey;d.open=featureDisclosureState.get(groupKey)===true;d.addEventListener('toggle',()=>{if(d.isConnected)featureDisclosureState.set(groupKey,d.open);});for(const f of g.rows){const row=el('div');row.className='tm-weapon-card';if(g.type==='Класс'){row.dataset.featureClass=g.id.replace(/-(?:x?phb)$/,'');row.dataset.featureName=featureNormalize(f.name);row.dataset.featureEdition=g.edition;}const h=el('strong',f.name);addSheetHint(h,(f.level?'Уровень класса: '+f.level+'\n':'')+g.name+' · '+g.edition+'\nСписок из базы конструктора 1d20. Полное описание не предоставлено.');row.append(h);const cfg={...featureDefaults(g,f),...(custom[f.id]||{})};if(Object.hasOwn(custom[f.id]||{},'damage'))row.dataset.customDamage='true';row.insertAdjacentHTML('beforeend',spellQuickFacts(cfg));mountGrantedFeature(row,c,g,f);mountTacticalFeature(row,c,g,f);
+        for(const g of groups){const d=el('details');d.className='tm-feature-group';const summary=el('summary',g.type+' · '+g.name);const count=el('span',String(g.rows.length));count.className='tm-group-count';summary.append(count);d.append(summary);const groupKey=resourceKey(c)+'|'+g.type+'|'+g.name+'|'+g.edition;d.dataset.featureGroup=groupKey;d.open=featureDisclosureState.get(groupKey)===true;d.addEventListener('toggle',()=>{if(d.isConnected)featureDisclosureState.set(groupKey,d.open);});for(const f of g.rows){const row=el('div');row.className='tm-weapon-card';if(g.type==='Класс'){row.dataset.featureClass=g.id.replace(/-(?:x?phb)$/,'');row.dataset.featureName=featureNormalize(f.name);row.dataset.featureEdition=g.edition;}const h=el('strong',f.name);addSheetHint(h,(f.level?'Уровень класса: '+f.level+'\n':'')+g.name+' · '+g.edition+'\nСписок из базы конструктора 1d20. Полное описание не предоставлено.');row.append(h);const cfg={...featureDefaults(g,f),...(custom[f.id]||{})};if(Object.hasOwn(custom[f.id]||{},'damage'))row.dataset.customDamage='true';row.insertAdjacentHTML('beforeend',spellQuickFacts(cfg));mountGrantedFeature(row,c,g,f);mountTacticalFeature(row,c,g,f);mountBoundWeaponFeature(row,c,g,f);
             let original='';const fallback=h.dataset.tmTooltip||h.title;if(cfg.note)addSheetHint(h,cfg.note);const getOriginal=async()=>{if(original)return original;const html=await fetchFeaturePage(g);original=html?featureSectionText(html,f.name,f.level):'';addSheetHint(h,cfg.note||original||fallback+'\nТочный раздел справочника не найден.');return original;};
             const loadHint=()=>{if(!cfg.note)void getOriginal();};h.addEventListener('pointerenter',loadHint);h.addEventListener('focusin',loadHint);
             const send=async(label,formula)=>{const description=await getOriginal()||usableReferenceText(cfg.note,f.name);let cmd='&{template:default} {{name='+chatSpellText(f.name,120)+'}}'+spellChatField('Особенность',g.name);if(formula)cmd+=' {{'+label+'=[['+formula+']]}}';if(description)cmd+=spellChatField('Описание',description,2200);else if(!formula)return alert('Описание недоступно. Сообщение не отправлено.');else cmd+=spellChatField('Справка','Описание недоступно; использована настроенная формула.');pushRoll(cmd,f.name,'feature');};
@@ -3261,6 +3261,11 @@
                 mode('self','Переместить себя',['free'],'Перемещение на 5 фт.'+(lvl>=11?' Половинное укрытие до начала следующего хода.':''))
             ];
         }
+        if(/-hexblade-/.test(g.id)){
+            if(name==='прокляття клинка проклять')return [mode('curse','Проклятие',['bonus'],'Видимая цель в пределах 30 фт.; 1 минута, бонус к урону '+pb+', крит при 19–20. Одно применение за короткий или длительный отдых.'),mode('damage','Бонус проклятия',['free'],'При уроне проклятой цели добавьте '+pb+'. Не удваивается при крите.',[roll('Доп. урон',String(pb),'damage')]),mode('heal','Гибель цели',['free'],'Если проклятая цель погибает, восстановление '+Math.max(1,lvl+st.mods.cha)+' HP.',[roll('Лечение',String(Math.max(1,lvl+st.mods.cha)),'heal')])];
+            if(name==='обладунок проклять')return [mode('armor','Защитная реакция',['reaction'],'При попадании проклятой цели бросьте d6. На 4–6 атака промахивается.',[roll('Защита','1d6')])];
+            if(name==='майстер проклять')return [mode('transfer','Перенос проклятия',['free'],'После гибели цели можно перенести проклятие на другую видимую цель в пределах 30 фт.; при переносе лечение не происходит.')];
+        }
         if(/^ranger-.*-beast-master-/.test(g.id)&&name==='первісний супутник'&&modern){
             const wis=st.mods.wis,save=8+pb+wis,attack={...roll('Попадание','1d20'+fmt(pb+wis),'attack'),attackStat:'wis'};
             return [
@@ -3297,6 +3302,38 @@
             ];
         }
         return [];
+    }
+    function mountBoundWeaponFeature(row,c,g,f){
+        const name=featureNormalize(f.name),hex=/-hexblade-/.test(g.id)&&name==='воїн проклять',smith=/-battle-smith-/.test(g.id)&&name==='бойова готовність',pact=/^warlock-/.test(g.id)&&g.type==='Класс'&&(name==='дар пакту'||(g.edition==='2024'&&name==='потойбічні інвокації'));
+        if(!hex&&!smith&&!pact)return;
+        const key=dynamicFeatureKey(c,f.id),state=dynamicFeatureState(c,f.id),items=inventoryItems(c).filter(w=>w.data?.wpn),stat=smith?'int':'cha',edition=g.edition,st=calcStats(c),eq=readEquipment(c);
+        const panel=document.createElement('div');panel.className='tm-dynamic-feature';
+        const label=document.createElement('label'),pick=document.createElement('select');label.append(document.createTextNode(pact?'Клинок пакта (если выбран дар / инвокация) ':'Выбранное оружие '),pick);
+        pick.add(new Option('Не выбрано','',false,!state.weapon));
+        for(const w of items)pick.add(new Option(w.name,w.eqId,false,w.eqId===state.weapon));
+        pick.value=items.some(w=>w.eqId===state.weapon)?state.weapon:'';
+        pick.onchange=()=>{try{localStorage.setItem(key,JSON.stringify({...state,weapon:pick.value}));renderDrawer();}catch(e){alert(e.message);}};
+        const title=document.createElement('b'),note=document.createElement('small');title.textContent=smith?'Боевой интеллект':hex?'Воин проклятий':'Pact of the Blade';
+        note.textContent=smith?'Интеллект вместо Силы или Ловкости для магического оружия.':hex?'Харизма для подходящего оружия без свойства «двуручное»; оружие пакта может расширять выбор.':'Только если игрок действительно выбрал эту особенность. '+(edition==='2024'?'Харизма для связанного оружия.':'Сам по себе дар пакта 2014 не заменяет Силу или Ловкость Харизмой.');
+        panel.append(label,title,note);row.append(panel);
+        const w=items.find(x=>x.eqId===pick.value);row.dataset.actionTypes=w?'weapon action passive':'passive';
+        const tags=document.createElement('div');tags.className='tm-spell-tags';tags.textContent=w?'Оружие · Атака · Особенность':'Пассивное · Выбор оружия';row.append(tags);
+        if(!w)return;
+        const props=weaponProperties(w.data),cfg=eq.config[w.eqId]||{},warnings=[];
+        if(hex&&props.has('two-handed'))warnings.push('Проверьте, является ли оружие оружием пакта.');
+        if(smith)warnings.push('Проверьте, является ли оружие магическим (в том числе инфузия).');
+        if(pact)warnings.push('Убедитесь, что выбранное оружие допустимо для пакта и связано с персонажем.');
+        if(warnings.length){const info=document.createElement('small');info.textContent=warnings.join(' ');panel.append(info);}
+        const ability=document.createElement('select'),abilityLabel=document.createElement('label');abilityLabel.append(document.createTextNode('Характеристика '),ability);
+        ability.add(new Option('Обычная формула','normal'));
+        if(!pact||edition==='2024')ability.add(new Option(STATS[stat],stat));
+        ability.value=Array.from(ability.options).some(o=>o.value===state.ability)?state.ability:(!pact||edition==='2024'?stat:'normal');
+        ability.onchange=()=>{try{localStorage.setItem(key,JSON.stringify({...state,weapon:w.eqId,ability:ability.value}));renderDrawer();}catch(e){alert(e.message);}};panel.append(abilityLabel);
+        const profile=()=>{const stats=calcStats(c),e=readEquipment(c),item=inventoryItems(c).find(x=>x.eqId===w.eqId);if(!item)return null;const chosen=ability.value==='normal'?item:{...item,data:{...item.data,attackAbility:stat}};return weaponProfile(chosen,e,stats.mods,stats.pb,c,stats.classes);};
+        const p=profile();if(!p)return;
+        const target=w.data.wt==='R'?'ranged':'melee',manual=()=>document.getElementById('tm-roll-mode')?.value||rollMode;
+        for(const kind of ['attack','damage']){const b=document.createElement('button');b.type='button';b.className='tm-rb';const attack=kind==='attack';b.textContent=(attack?'🎯 Попадание · ':'🎲 Урон · ')+(attack?spellAttackFormula(c,p.attack,manual(),target,w.eqId).formula:p.damage);addSheetHint(b,(attack?attackDetail(c,spellAttackFormula(c,p.attack,manual(),target,w.eqId),p.attackParts,target,w.eqId):weaponDamageBreakdown(p,target==='melee'))+'\n'+note.textContent);
+            b.onclick=()=>{const current=profile();if(!current)return;const crit=!attack&&!!document.getElementById('tm-critical')?.checked,r=spellAttackFormula(c,current.attack,manual(),target,w.eqId),formula=attack?r.formula:crit?doubleDamageDice(current.damage):current.damage,count=Math.max(1,Math.min(4,Number(document.getElementById('tm-attack-count')?.value)||1));let cmd='&{template:default} {{name='+safeRollText(w.name+' · '+f.name)+'}}';for(let i=0;i<count;i++)cmd+=' {{'+(attack?'Атака':'Урон')+(count>1?' '+(i+1):'')+'=[['+formula+']]}}';cmd+=spellChatField('Расчёт',attack?attackDetail(c,r,current.attackParts,target,w.eqId):weaponDamageBreakdown(current,target==='melee'))+spellChatField('Характеристика',ability.value==='normal'?'Обычная':STATS[stat])+spellChatField('Условия',note.textContent);const old=journalContext;journalContext={name:w.name+' · '+f.name,groupName:f.name,groupKey:'bound:'+f.id+':'+w.eqId,phase:kind};try{pushRoll(cmd,w.name,kind);}finally{journalContext=old;}};panel.append(b);}
     }
     function mountTacticalFeature(row,c,g,f){
         const modes=tacticalFeatureModes(g,f,calcStats(c));if(!modes.length)return;
