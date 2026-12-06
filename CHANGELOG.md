@@ -1,3 +1,10 @@
+## v22.4
+
+- Add subclass-granted weapon cards for Armorer armor models, recognizing the 2014 and revised catalog entries.
+- Include Guardian, Infiltrator and revised Dreadnaught weapons, level-dependent damage, Improved Arsenal and the level 5 Extra Attack hint.
+- Offer Intelligence or the conventional weapon ability, adjustable weapon bonuses, critical damage and separate optional Lightning Launcher bonus damage.
+- Keep all models available for manual selection, send rolls with calculation details and journal grouping without spending actions or switching armor automatically.
+
 ## v22.3
 
 - Replace universal ability gameplay restrictions with advisory warnings for unmet conditions, usage limits, unavailable actions, insufficient resources and parameter ranges.
