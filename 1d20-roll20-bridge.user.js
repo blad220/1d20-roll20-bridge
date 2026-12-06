@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      23.5
-// @description  v23.5: declarative attack modifier registry
+// @version      23.6
+// @description  v23.6: enter attack composer from spells and features
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -3593,21 +3593,22 @@
         for(const p of parts)if(p.type==='weapon')p.type=type;
         return {attack,attackDice,warnings,parts:parts.map(p=>({...p,formula:options.critical&&p.crit!==false?doubleDamageDice(p.formula):p.formula}))};
     }
-    function openAttackComposer(c,card){
+    function openAttackComposer(c,card,preset={}){
         const ctx=attackContext(c,card);if(!ctx)return;
         const st=calcStats(c),registry=attackModifierRegistry(c,ctx,st);
+        if(preset.id&&!registry.some(m=>m.id===preset.id)){alert('Модификатор недоступен для выбранного источника атаки.');return;}
         const d=document.createElement('dialog');d.style.cssText='width:min(540px,94vw);max-height:85vh;overflow:auto;background:#24232d;color:#eee;border:1px solid #76678d;border-radius:10px;padding:16px';
         const el=(tag,t)=>{const n=document.createElement(tag);if(t!==undefined)n.textContent=t;return n;};
         const root=el('div');root.style.cssText='display:grid;gap:10px';d.append(root);
         root.append(el('h3',ctx.name+' · Комбинация'),el('small','Один удар. Выбор компонентов не расходует действия, заряды, HP или ресурсы.'));
         const select=(label,opts,value)=>{const l=el('label',label+' '),n=el('select');for(const [k,t] of opts)n.add(new Option(t,k));n.value=value;l.append(n);root.append(l);return n;};
         const check=(label,initial=false)=>{const l=el('label'),n=el('input');n.type='checkbox';n.checked=initial;l.append(n,document.createTextNode(' '+label));root.append(l);return n;};
-        const mode=select('Способ атаки',[['normal','Обычная атака'],...registry.filter(m=>m.exclusive==='method').map(m=>[m.id,m.name])],'normal');
-        const ability=select('Заклинательная характеристика',Object.entries(STATS).filter(([k])=>['int','wis','cha'].includes(k)),['int','wis','cha'].includes(st.scStat)?st.scStat:'int');
+        const mode=select('Способ атаки',[['normal','Обычная атака'],...registry.filter(m=>m.exclusive==='method').map(m=>[m.id,m.name])],registry.some(m=>m.id===preset.id&&m.exclusive==='method')?preset.id:'normal');
+        const ability=select('Заклинательная характеристика',Object.entries(STATS).filter(([k])=>['int','wis','cha'].includes(k)),['int','wis','cha'].includes(preset.ability)?preset.ability:['int','wis','cha'].includes(st.scStat)?st.scStat:'int');
         const radiant=check('Влучний удар: заменить основной тип урона на излучение',true);
         const roll=select('Режим броска',[['normal','Обычный'],['adv','Преимущество'],['dis','Помеха']],document.getElementById('tm-roll-mode')?.value||rollMode);
         const crit=check('Критическое попадание',!!document.getElementById('tm-critical')?.checked);
-        const components=registry.filter(m=>!m.exclusive).map(m=>({modifier:m,input:check(m.name+' · '+m.operations.map(o=>o.formula||'').filter(Boolean).join(' + '))}));
+        const components=registry.filter(m=>!m.exclusive).map(m=>({modifier:m,input:check(m.name+' · '+m.operations.map(o=>o.formula||'').filter(Boolean).join(' + '),m.id===preset.id)}));
         const custom=el('input');custom.placeholder='Доп. формула, например 2d8';root.append(custom);
         mountFormulaHelp(custom,c,ctx.itemId||'');
         const preview=el('div');preview.style.cssText='white-space:pre-wrap;padding:8px;border:1px solid #76678d;border-radius:6px';root.append(preview);
@@ -3623,10 +3624,37 @@
         for(const [label,fn] of [['Попадание',()=>send('attack')],['Урон',()=>send('damage')],['Закрыть',()=>d.close()]]){const b=el('button',label);b.type='button';b.onclick=fn;root.append(b);}
         root.addEventListener('input',refresh);root.addEventListener('change',refresh);refresh();d.addEventListener('close',()=>d.remove());document.body.append(d);d.showModal();
     }
+    function composerPresetForCard(card){
+        if(card.matches('.tm-spell')){
+            const source=[...card.querySelectorAll('[data-slug]')].find(n=>n.closest('.tm-spell')===card);
+            const slug=source?.dataset.slug||'';
+            const id=({'true-strike-xphb':'true-strike','bless-phb':'bless','bless-xphb':'bless','hex-phb':'hex','hex-xphb':'hex','hunters-mark-phb':'mark','hunters-mark-xphb':'mark','divine-smite-xphb':'smite'})[slug];
+            return id?{id,ability:source.dataset.ability}:null;
+        }
+        if(card.dataset.featureClass==='rogue'&&['підступна атака','прихована атака'].includes(card.dataset.featureName))return {id:'sneak'};
+        return null;
+    }
+    function composerSourceCards(d){
+        return [...d.querySelectorAll('.tm-weapon-card')].filter(card=>card.matches('.tm-granted-card,.tm-unarmed-card')||card.querySelector(':scope > .tm-weapon-actions [data-weapon-roll=attack]'));
+    }
+    function chooseComposerSource(d,c,preset){
+        const st=calcStats(c),sources=composerSourceCards(d).map(card=>({card,ctx:attackContext(c,card)})).filter(x=>x.ctx&&attackModifierRegistry(c,x.ctx,st).some(m=>m.id===preset.id));
+        if(!sources.length){alert('Нет доступных источников атаки. Проверьте экипировку и особенности персонажа.');return;}
+        const dialog=document.createElement('dialog');dialog.style.cssText='width:min(500px,94vw);max-height:85vh;overflow:auto;background:#24232d;color:#eee;border:1px solid #76678d;border-radius:10px;padding:16px';
+        const title=document.createElement('h3');title.textContent='Выберите источник атаки';dialog.append(title);
+        const note=document.createElement('p');note.textContent='Доступны текущие режимы оружия и особенностей. Выбор не меняет экипировку и не расходует ресурсы.';dialog.append(note);
+        const pick=document.createElement('select');pick.style.width='100%';
+        for(const [i,x] of sources.entries())pick.add(new Option(x.ctx.name+' · '+fmt(x.ctx.attack)+' · '+x.ctx.damage+(x.ctx.id==='unarmed:monk'?' · боевые искусства':''),String(i)));
+        const hint=document.createElement('p');const refresh=()=>{const ctx=sources[Number(pick.value)]?.ctx;hint.textContent=!ctx?'':preset.id==='true-strike'&&!ctx.weapon?'Проверьте материальный компонент: безоружный удар обычно не подходит.':preset.id==='sneak'&&(!ctx.weapon||!(ctx.finesse||ctx.kind==='ranged'))?'Проверьте условия скрытой атаки: требуется подходящее оружие.':ctx.note||'';};pick.onchange=refresh;dialog.append(pick,hint);refresh();
+        const button=(label,fn)=>{const b=document.createElement('button');b.type='button';b.textContent=label;b.onclick=fn;dialog.append(b);};
+        button('Открыть комбинацию',()=>{const source=sources[Number(pick.value)];if(!source)return;dialog.close();openAttackComposer(c,source.card,preset);});
+        button('Отмена',()=>dialog.close());dialog.addEventListener('close',()=>dialog.remove());document.body.append(dialog);dialog.showModal();
+    }
     function mountAttackComposers(d,c){
-        for(const card of d.querySelectorAll('.tm-weapon-card')){
-            if(!card.matches('.tm-granted-card,.tm-unarmed-card')&&!card.querySelector(':scope > .tm-weapon-actions [data-weapon-roll=attack]'))continue;
-            const b=document.createElement('button');b.type='button';b.className='tm-rb';b.textContent='Комбинация атаки';b.onclick=()=>openAttackComposer(c,card);card.append(b);
+        const add=(card,label,fn)=>{const b=document.createElement('button');b.type='button';b.className='tm-rb';b.dataset.composerEntry='true';b.textContent=label;b.onclick=fn;card.append(b);};
+        for(const card of composerSourceCards(d))add(card,'Комбинация атаки',()=>openAttackComposer(c,card));
+        for(const card of d.querySelectorAll('.tm-spell,.tm-weapon-card')){
+            const preset=composerPresetForCard(card);if(preset)add(card,'Применить с оружием',()=>chooseComposerSource(d,c,preset));
         }
     }
     function mountWeaponOptions(host,c,b){
@@ -3704,7 +3732,7 @@
         mirrorControl('tm-roll-mode','Бросок');mirrorControl('tm-critical','Крит.');mirrorControl('tm-attack-count','Атак');
         const groups=new Map();for(const [key,label,color] of dashboardGroups){const g=el('details','tm-dashboard-group');g.style.setProperty('--group-color',color);g.dataset.kind=key;g.open=dashboardOpen.get(key)??(key!=='passive');const summary=el('summary','',label),num=el('span','tm-dashboard-count','0');summary.append(num);const grid=el('div','tm-dashboard-grid');g.append(summary,grid);g.addEventListener('toggle',()=>{if(g.isConnected)dashboardOpen.set(key,g.open);});root.append(g);groups.set(key,{g,grid,num});}
         const entries=[];
-        const makeProxy=(source,label,id)=>{const b=el('button','tm-rb',label||source.textContent.trim());b.type='button';b.disabled=source.disabled;if(source.dataset.modeButtonTypes)b.dataset.modeButtonTypes=source.dataset.modeButtonTypes;const hint=source.dataset.tmTooltip||source.title;if(hint){addSheetHint(b,hint);liveHintSources.set(b,source);}b.onclick=()=>{if(source.isConnected&&!source.disabled){if(!source.matches('.tm-spell-share')&&!/описание|справочник/i.test(source.textContent)){state.recent=[id,...state.recent.filter(x=>x!==id)].slice(0,12);save();}const previous=journalContext;const src=source.closest('.tm-spell,.tm-weapon-card');const desc=source.matches('.tm-spell-share,[data-gear-spell-roll=info]')||/^Описание(?: в чат)?$/.test(source.textContent.trim());const durationText=src?.querySelector('.tm-fact-duration');journalContext={skip:desc,record:!desc,name:src?.querySelector('strong')?.textContent.trim()||source.textContent.trim(),duration:/применить|активировать/i.test(source.textContent)?journalDuration(durationText?.dataset.tmTooltip||durationText?.title||durationText?.textContent):0};try{invokeRollAction(source);}finally{journalContext=previous;}if(root.isConnected)update();}};return b;};
+        const makeProxy=(source,label,id)=>{const b=el('button','tm-rb',label||source.textContent.trim());b.type='button';b.disabled=source.disabled;if(source.dataset.modeButtonTypes)b.dataset.modeButtonTypes=source.dataset.modeButtonTypes;const hint=source.dataset.tmTooltip||source.title;if(hint){addSheetHint(b,hint);liveHintSources.set(b,source);}b.onclick=()=>{if(source.isConnected&&!source.disabled){if(!source.matches('.tm-spell-share,[data-composer-entry]')&&!/описание|справочник/i.test(source.textContent)){state.recent=[id,...state.recent.filter(x=>x!==id)].slice(0,12);save();}const previous=journalContext;const src=source.closest('.tm-spell,.tm-weapon-card');const desc=source.matches('.tm-spell-share,[data-gear-spell-roll=info]')||/^Описание(?: в чат)?$/.test(source.textContent.trim());const durationText=src?.querySelector('.tm-fact-duration');journalContext={skip:desc,record:!desc,name:src?.querySelector('strong')?.textContent.trim()||source.textContent.trim(),duration:/применить|активировать/i.test(source.textContent)?journalDuration(durationText?.dataset.tmTooltip||durationText?.title||durationText?.textContent):0};try{invokeRollAction(source);}finally{journalContext=previous;}if(root.isConnected)update();}};return b;};
         for(const binding of collectDashboardActions(d)){
             const {model,heading,buttons,tabs,facts,tags,result,dynamic}=binding;
             const {id,name,kind,origin}=model;const group=groups.get(kind)||groups.get('unknown'),card=el('article','tm-dashboard-card');card.dataset.kind=kind;const title=el('strong','',name);const hint=heading.dataset.tmTooltip||heading.title;if(hint){addSheetHint(title,hint);title.tabIndex=0;}card.append(title);
