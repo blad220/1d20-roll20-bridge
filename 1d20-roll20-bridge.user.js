@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      25.8
-// @description  v25.8: linked attack references and live average damage
+// @version      25.9
+// @description  v25.9: centered journal round dividers and group action accounting
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -1081,7 +1081,7 @@
         const last=rows.filter(x=>x.roundLedger!==true).at(-1),separate=row.groupKey?journalSeparateNext.delete(k):false;
         if(row.explicitGroup)row.groupId=row.explicitGroup;else if(!separate&&['damage','save','effect'].includes(row.phase)&&row.groupKey&&last?.groupKey===row.groupKey&&battleOf(last)===row.battleId&&last.round===row.round)row.groupId=last.groupId||last.id;
         if(rows.some(x=>(x.groupId||x.id)===row.groupId&&(x.duration>0||x.concentration))){row.duration=0;row.concentration=false;row.effectDuplicate=true;}
-        journalWrite(k,[...rows,row]);}
+        const inherited=[...rows].reverse().find(x=>battleOf(x)===row.battleId&&x.round===row.round&&(x.groupId||x.id)===row.groupId&&Array.isArray(x.groupCosts));if(inherited)row.groupCosts=[...inherited.groupCosts];journalWrite(k,[...rows,row]);}
     function journalDuration(text){return spellDurationRounds(text)||0;}
     function journalRefresh(){
         if(!document.querySelector('#tm-d[data-mode=actions] #tm-combat-journal'))return;
@@ -1093,6 +1093,28 @@
     setInterval(()=>{const host=document.querySelector('#tm-combat-journal');if(host)refreshJournalResults(host,null,true);refreshBridgeStatus();},2000);
     // Explicit player-controlled counts, independent of number of attack/damage rolls.
     const journalGroupOpen=new Map(),journalBlockOpen=new Map();
+    const journalCostKeys=['action','bonus','reaction'];
+    function journalActivationCost(value){
+        const t=String(value||'').toLowerCase().trim();
+        if(/^(reaction|реакц|реакцi|реакці|\d+\s*реакц)/.test(t))return 'reaction';
+        if(/^(bonus|бонус|\d+\s*бонус)/.test(t))return 'bonus';
+        if(/^(action|основн|дія|действие|\d+\s*(?:дія|дію|действ|action))/.test(t))return 'action';
+        return '';
+    }
+    function journalGroupCosts(rows){
+        const explicit=[...rows].reverse().find(r=>Array.isArray(r.groupCosts));
+        if(explicit)return journalCostKeys.filter(k=>explicit.groupCosts.includes(k));
+        if(rows.every(r=>r.healthKind||r.phase==='extra'||r.phase==='mastery'))return [];
+        const inferred=new Set(rows.map(r=>journalActivationCost(r.activation)||journalActivationCost(r.ledgerAction)).filter(Boolean));
+        if(!inferred.size&&rows.some(r=>['attack','damage'].includes(r.phase)&&/^(weapon:|unarmed:|granted:|composer:|bound:)/.test(r.groupKey||'')))inferred.add('action');
+        return journalCostKeys.filter(k=>inferred.has(k));
+    }
+    function journalRoundCosts(rows,battleId,round){
+        const groups=new Map();
+        for(const r of rows){if(r.roundLedger===true||battleOf(r)!==battleId||r.round!==round)continue;const id=r.groupId||r.id;if(!groups.has(id))groups.set(id,[]);groups.get(id).push(r);}
+        const used=[0,0,0];for(const group of groups.values())for(const k of journalGroupCosts(group))used[journalCostKeys.indexOf(k)]++;
+        return used;
+    }
     function roundActionLedger(rows,battleId,round){
         const row=rows.find(x=>x.roundLedger===true&&battleOf(x)===battleId&&x.round===round);
         const keys=['action','bonus','reaction'];
@@ -1124,42 +1146,18 @@
         const ownerRows=new Map();const renderRows=k=>{if(!ownerRows.has(k))ownerRows.set(k,journalRows(k));return ownerRows.get(k);};
         const groups=new Map();for(const item of rows){const id=item.k+'|'+item.row.round+'|'+(item.row.groupId||item.row.id);if(!groups.has(id))groups.set(id,[]);groups.get(id).push(item);}
         const ledgerHeader=(k,battleId,n)=>{
-            const data=roundActionLedger(renderRows(k),battleId,n),keys=['action','bonus','reaction'],names=['ОД','БД','Р'];
+            const data=roundActionLedger(renderRows(k),battleId,n),used=journalRoundCosts(renderRows(k),battleId,n),names=['ОД','БД','Р'];
             const header=el('div',undefined,'tm-journal-divider');
-            const label=el('span','Раунд '+n+' ('+names.map((name,i)=>name+' '+data.used[i]+'/'+data.max[i]).join(' · ')+')');
-            label.title='Ручные отметки игрока · ОД — основные, БД — бонусные, Р — реакции';
-            if(data.used.some((v,i)=>v>data.max[i]))label.style.color='#f59e0b';
-            header.style.cssText='display:block;text-align:left;min-width:0';header.append(label);
-            if(k===own){
-                const panel=el('details');panel.style.cssText='margin-top:4px;text-align:left';panel.append(el('summary','Учёт действий'));
-                const grid=el('div');grid.style.cssText='display:grid;gap:5px;padding:4px';panel.append(grid);header.append(panel);
-                const fullNames=['Основное','Бонусное','Реакция'];
-                const values=[];
-                const update=()=>{
-                    const state=roundActionLedger(journalRows(k),battleId,n);
-                    label.textContent='Раунд '+n+' ('+names.map((name,i)=>name+' '+state.used[i]+'/'+state.max[i]).join(' · ')+')';
-                    label.style.color=state.used.some((v,i)=>v>state.max[i])?'#f59e0b':'';label.title='Ручные отметки игрока';
-                    values.forEach((v,i)=>{v.used.textContent=state.used[i];v.max.textContent=state.max[i];v.used.style.color=state.used[i]>state.max[i]?'#f59e0b':'';});
-                };
-                const adjust=(i,field,delta)=>{try{changeRoundAction(k,battleId,n,i,field,delta);update();refreshLedgerBadges(c);}catch(e){alert(e.message);}};
-                for(let i=0;i<3;i++){
-                    const line=el('div');line.style.cssText='display:flex;align-items:center;gap:4px;flex-wrap:wrap';
-                    const name=el('span',fullNames[i]);name.style.flex='1 1 75px';const used=el('b'),max=el('b');values.push({used,max});
-                    const control=(text,field,delta)=>{const b=btn(text,()=>adjust(i,field,delta));b.title=fullNames[i]+' · '+(field==='used'?'расход':'максимум')+' '+(delta>0?'+1':'−1');b.setAttribute('aria-label',b.title);return b;};
-                    line.append(name,control('−','used',-1),used,control('+','used',1),el('span','/'),control('−','max',-1),max,control('+','max',1));grid.append(line);
-                }
-                if(!archived&&battleId===current&&n===round){
-                    const hints=[];if(activeEffectIds(c).has('haste'))hints.push('Haste: дополнительное ограниченное действие');if(readTurn(c).surge)hints.push('Action Surge: дополнительное действие');
-                    if(hints.length)grid.append(el('small',hints.join(' · ')+' — максимум изменяет игрок.'));
-                }
-                update();
-            }
-            return header;
+            const label=el('span','Раунд '+n+' ('+names.map((name,i)=>name+' '+used[i]+'/'+data.max[i]).join(' · ')+')');
+            label.style.cssText='text-align:center;flex:0 1 auto;overflow-wrap:anywhere';
+            label.title='Сумма расходов групп за весь раунд, независимо от фильтра. ОД — основные, БД — бонусные, Р — реакции.';
+            if(used.some((v,i)=>v>data.max[i]))label.style.color='#f59e0b';
+            header.append(label);return header;
         };
         let prevRound=null;
         if(!archived&&!rows.some(x=>x.k===own&&x.row.round===round))list.append(ledgerHeader(own,current,round));
-        for(const items of groups.values()){items.reverse();const {row:first,k}=items[0],roundId=k+'|'+battleOf(first)+'|'+first.round;if(prevRound!==roundId){list.append(ledgerHeader(k,battleOf(first),first.round));prevRound=roundId;}
-            const card=el('details',undefined,'tm-journal-card');const disclosureKey=JSON.stringify([k,battleOf(first),first.round,first.groupId||first.id]);card.open=journalGroupOpen.get(disclosureKey)??true;card.addEventListener('toggle',()=>{if(card.isConnected)journalGroupOpen.set(disclosureKey,card.open);});const heading=el('summary',undefined,'tm-journal-group-head');heading.append(el('strong',(first.groupName||first.name)+' · '+items.length),btn('+ Запись',()=>addManual(k,first)));if(k===own&&!archived)heading.append(btn('+ Бросок',()=>extraRoll(first)));heading.addEventListener('click',e=>{if(e.target.closest('button'))e.preventDefault();});card.append(heading);if(journalTab==='all')card.append(el('small',first.character|| (k===own?c.charName:k.slice('tm_combat_journal_v1:'.length))));
+        for(const items of [...groups.values()].sort((a,b)=>b[0].row.round-a[0].row.round||a[0].k.localeCompare(b[0].k)||battleOf(a[0].row).localeCompare(battleOf(b[0].row))||b[0].row.ts-a[0].row.ts)){items.reverse();const {row:first,k}=items[0],roundId=k+'|'+battleOf(first)+'|'+first.round;if(prevRound!==roundId){list.append(ledgerHeader(k,battleOf(first),first.round));prevRound=roundId;}
+            const card=el('details',undefined,'tm-journal-card');const disclosureKey=JSON.stringify([k,battleOf(first),first.round,first.groupId||first.id]);card.open=journalGroupOpen.get(disclosureKey)??true;card.addEventListener('toggle',()=>{if(card.isConnected)journalGroupOpen.set(disclosureKey,card.open);});const heading=el('summary',undefined,'tm-journal-group-head');heading.append(el('strong',(first.groupName||first.name)+' · '+items.length),btn('+ Запись',()=>addManual(k,first)));if(k===own&&!archived)heading.append(btn('+ Бросок',()=>extraRoll(first)));heading.addEventListener('click',e=>{if(e.target.closest('button'))e.preventDefault();});card.append(heading);const fullGroup=renderRows(k).filter(r=>r.roundLedger!==true&&battleOf(r)===battleOf(first)&&r.round===first.round&&(r.groupId||r.id)===(first.groupId||first.id));const costs=journalGroupCosts(fullGroup);const costBar=el('div',undefined,'tm-journal-tabs');costBar.style.cssText='align-items:center;gap:4px';costBar.append(el('small','Расход: '+(costs.length?costs.map(x=>({action:'ОД',bonus:'БД',reaction:'Р'})[x]).join(' · '):'Нет')));if(k===own){for(const [key,label] of [['action','ОД'],['bonus','БД'],['reaction','Р']]){const b=btn(label,()=>{const next=costs.includes(key)?costs.filter(x=>x!==key):[...costs,key];const ids=new Set(fullGroup.map(r=>r.id));journalWrite(k,journalRows(k).map(r=>ids.has(r.id)?{...r,groupCosts:next}:r));mountJournal(host,c);});b.setAttribute('aria-pressed',String(costs.includes(key)));b.title='Отметить или снять расход группы: '+label;costBar.append(b);}}card.append(costBar);if(journalTab==='all')card.append(el('small',first.character|| (k===own?c.charName:k.slice('tm_combat_journal_v1:'.length))));
             for(const {row,k} of items){const sub=el('div',undefined,'tm-journal-entry'),head=el('div',undefined,'tm-journal-head');head.append(el('strong',row.name=== (first.groupName||first.name)?({attack:'Попадание',damage:'Урон',save:'Спасброски / эффекты',effect:'Эффект'}[row.phase]||row.name):row.name),btn('✎',()=>edit(k,row)),btn('×',()=>change(k,row.id,()=>[])));sub.append(head);if(row.activation||row.concentration||row.durationText){const meta=el('small',[row.activation?'◆ '+row.activation:'',row.concentration?'◉ Концентрация':'',row.durationText?'⏳ '+row.durationText:''].filter(Boolean).join(' · '),'tm-journal-meta');sub.append(meta);}if(row.duration)sub.append(el('small','До раунда '+(row.round+row.duration)));
                 const results=GM_getValue('tm_journal_result:'+row.id,{}),diag=GM_getValue('tm_journal_diag:'+row.id,null);if(row.note)sub.append(el('div',row.note));if(Array.isArray(row.modifiers)&&row.modifiers.length)sub.append(el('small','Модификаторы: '+row.modifiers.join(' · '),'tm-journal-meta'));if(Array.isArray(row.calculation)&&row.calculation.length){const calc=el('details');calc.append(el('summary','Расчёт и источники'),...row.calculation.map(v=>el('div',v)));sub.append(calc);}if(row.healthKind){if(!archived&&k===own&&renderRows(k).filter(x=>x.roundLedger!==true).at(-1)?.id===row.id&&row.round===round&&row.parts?.length)sub.append(btn('↶ Отменить последнее изменение HP',()=>{try{const latest=getState().activeChar;if(!latest||journalKey(latest)!==k||!undoHealthPart(latest,row.id)){alert('HP или журнал изменились. Исправьте HP вручную.');return;}renderAfterHealth();}catch(e){alert(e.message);}}));card.append(sub);continue;}for(const [i,f] of (row.formulas||[]).entries()){const line=el('div',undefined,'tm-journal-roll');const value=el('span',undefined,'tm-journal-value');value.dataset.journalResultId=row.id;value.dataset.index=String(i);value.dataset.formula=f;if(row.overrides?.[i]!==undefined)value.dataset.override=row.overrides[i];line.append(value,el('small','','tm-journal-original'));line.append(btn('✎',()=>{const v=prompt('Результат (пусто — исходный Roll20)',row.overrides?.[i]??GM_getValue('tm_journal_result:'+row.id,{})[i]??'');if(v===null)return;change(k,row.id,x=>{const overrides={...x.overrides};if(v.trim())overrides[i]=v.trim();else delete overrides[i];return [{...x,overrides}];});}));sub.append(line);}
                 if(row.formulas?.length){const pending=el('div');pending.dataset.journalPending=row.id;pending.dataset.indices=JSON.stringify(row.formulas.map((_,i)=>i).filter(i=>row.overrides?.[i]===undefined));pending.append(el('small',''),btn('Диагностика',()=>GM_setClipboard(JSON.stringify({id:row.id,expected:row.formulas,results:GM_getValue('tm_journal_result:'+row.id,{}),diagnostic:GM_getValue('tm_journal_diag:'+row.id,null)},null,2))));sub.append(pending);}
@@ -1216,7 +1214,7 @@
             const id=journalUUID(), tagged=tagJournalRolls(cmd,id);attemptId=id;clipboardCommand=tagged.command;
             if(tagged.command.length>4000)throw Error('Команда с метками журнала превышает лимит. Используйте компактный режим.');
             if(c&&!context.skip&&(tagged.formulas.length||context.duration||context.record)){
-                const row={id,name:context.name||cmd.match(/\{\{name=([^}]+)\}\}/)?.[1]||String(toastTxt||'Применение'),round:context.round||readEffects(c).round,turn:readTurn(c).turn,duration:context.duration||0,groupKey:context.groupKey||'',groupName:context.groupName||'',phase:context.phase||'',activation:context.activation||'',concentration:!!context.concentration,durationText:context.durationText||'',explicitGroup:context.explicitGroup||'',effectSource:context.effectSource||'',formulas:tagged.formulas,rollLabels:tagged.labels,ts:Date.now(),note:'',modifiers:Array.isArray(context.modifiers)?context.modifiers.slice(0,40):[],calculation:(chatFields(cmd)||[]).filter(r=>['Расчёт','Формула броска','Переменные','Компоненты','Бонус экипировки'].includes(r.key)).map(r=>r.key+': '+r.value).slice(0,10)};
+                const row={id,name:context.name||cmd.match(/\{\{name=([^}]+)\}\}/)?.[1]||String(toastTxt||'Применение'),round:context.round||readEffects(c).round,turn:readTurn(c).turn,duration:context.duration||0,groupKey:context.groupKey||'',groupName:context.groupName||'',phase:context.phase||'',activation:context.activation||(chatFields(cmd)||[]).find(r=>r.key==='Действие')?.value||'',concentration:!!context.concentration,durationText:context.durationText||'',explicitGroup:context.explicitGroup||'',effectSource:context.effectSource||'',formulas:tagged.formulas,rollLabels:tagged.labels,ts:Date.now(),note:'',modifiers:Array.isArray(context.modifiers)?context.modifiers.slice(0,40):[],calculation:(chatFields(cmd)||[]).filter(r=>['Расчёт','Формула броска','Переменные','Компоненты','Бонус экипировки'].includes(r.key)).map(r=>r.key+': '+r.value).slice(0,10)};
                 journalRecord(c,row);recordedId=id;if(tagged.formulas.length)GM_setValue('tm_journal_expected:'+id,{formulas:tagged.formulas});
             }
             GM_setValue('1d20_roll_payload', { id, ts: Date.now(), command: tagged.command });
@@ -4087,7 +4085,7 @@
         mirrorControl('tm-roll-mode','Бросок');mirrorControl('tm-critical','Крит.');mirrorControl('tm-attack-count','Атак');
         const groups=new Map();for(const [key,label,color] of dashboardGroups){const g=el('details','tm-dashboard-group');g.style.setProperty('--group-color',color);g.dataset.kind=key;g.open=disclosure['group:'+key]===true;const summary=el('summary','',label),num=el('span','tm-dashboard-count','0');summary.append(num);const grid=el('div','tm-dashboard-grid');g.append(summary,grid);g.addEventListener('toggle',()=>{if(g.isConnected&&!temporaryDisclosure&&g.open!==(disclosure['group:'+key]===true)){disclosure['group:'+key]=g.open;saveDisclosure();}});body.append(g);groups.set(key,{g,grid,num});}
         const entries=[];
-        const makeProxy=(source,label,id)=>{const b=el('button','tm-rb',label||source.textContent.trim());b.type='button';b.disabled=source.disabled;if(source.dataset.modeButtonTypes)b.dataset.modeButtonTypes=source.dataset.modeButtonTypes;const hint=source.dataset.tmTooltip||source.title;if(hint){addSheetHint(b,hint);liveHintSources.set(b,source);}b.onclick=()=>{if(source.isConnected&&!source.disabled){if(!source.matches('.tm-spell-share,[data-composer-entry]')&&!/описание|справочник/i.test(source.textContent)){state.recent=[id,...state.recent.filter(x=>x!==id)].slice(0,12);save();}const previous=journalContext;const src=source.closest('.tm-spell,.tm-weapon-card');const desc=source.matches('.tm-spell-share,[data-gear-spell-roll=info]')||/^Описание(?: в чат)?$/.test(source.textContent.trim());const durationText=src?.querySelector('.tm-fact-duration');journalContext={skip:desc,record:!desc,name:src?.querySelector('strong')?.textContent.trim()||source.textContent.trim(),duration:/применить|активировать/i.test(source.textContent)?journalDuration(durationText?.dataset.tmTooltip||durationText?.title||durationText?.textContent):0};try{invokeRollAction(source);}finally{journalContext=previous;}if(root.isConnected)update();}};return b;};
+        const makeProxy=(source,label,id)=>{const b=el('button','tm-rb',label||source.textContent.trim());b.type='button';b.disabled=source.disabled;if(source.dataset.modeButtonTypes)b.dataset.modeButtonTypes=source.dataset.modeButtonTypes;const hint=source.dataset.tmTooltip||source.title;if(hint){addSheetHint(b,hint);liveHintSources.set(b,source);}b.onclick=()=>{if(source.isConnected&&!source.disabled){if(!source.matches('.tm-spell-share,[data-composer-entry]')&&!/описание|справочник/i.test(source.textContent)){state.recent=[id,...state.recent.filter(x=>x!==id)].slice(0,12);save();}const previous=journalContext;const src=source.closest('.tm-spell,.tm-weapon-card');const desc=source.matches('.tm-spell-share,[data-gear-spell-roll=info]')||/^Описание(?: в чат)?$/.test(source.textContent.trim());const durationText=src?.querySelector('.tm-fact-duration');const types=source.dataset.modeButtonTypes?.split(/\s+/)|| (src?cardActionTypes(src):[]);const costTypes=types.filter(x=>journalCostKeys.includes(x));journalContext={skip:desc,record:!desc,activation:costTypes.length===1?costTypes[0]:'',name:src?.querySelector('strong')?.textContent.trim()||source.textContent.trim(),duration:/применить|активировать/i.test(source.textContent)?journalDuration(durationText?.dataset.tmTooltip||durationText?.title||durationText?.textContent):0};try{invokeRollAction(source);}finally{journalContext=previous;}if(root.isConnected)update();}};return b;};
         for(const binding of collectDashboardActions(d)){
             const {model,heading,buttons,tabs,facts,tags,result,dynamic}=binding;
             const {id,name,kind,origin}=model;const group=groups.get(kind)||groups.get('unknown'),card=el('article','tm-dashboard-card');card.dataset.kind=kind;const title=el('strong','',name);const hint=heading.dataset.tmTooltip||heading.title;if(hint){addSheetHint(title,hint);title.tabIndex=0;}card.append(title);
