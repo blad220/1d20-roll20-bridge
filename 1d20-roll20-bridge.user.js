@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      26.8
-// @description  v26.8: persist journal disclosure and move version to main panel
+// @version      26.9
+// @description  v26.9: dedicated 1d20 bookmark action group
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -4155,16 +4155,16 @@
     }
     function collectDashboardActions(d){
         const keyCounts=new Map(),models=[];
-        const sources=d.querySelectorAll('[data-section=attacks] .tm-weapon-card,[data-section=abilities] .tm-weapon-card,.tm-spell-entry>.tm-spell');
+        const sources=d.querySelectorAll('[data-section=attacks] .tm-weapon-card,[data-section=abilities] .tm-weapon-card,.tm-spell-entry>.tm-spell,[data-section=favorites] .tm-bookmark-reference');
         for(const src of sources){
             const own=n=>n.closest('.tm-weapon-card,.tm-spell')===src;
             const heading=src.querySelector(':scope > strong,:scope > header strong,:scope > div:first-child');const name=heading?.textContent.trim();if(!name)continue;
             const buttons=[...src.querySelectorAll('button')].filter(b=>own(b)&&!src.contains(b.closest('details'))&&!b.matches('.tm-card-more,.tm-slot-tab,.tm-slot-level,.tm-edit-spell')&&!/^(Настроить|Справочник|Редактор режимов|Конструктор способности|Связать с атакой|Редактор модификаторов атак)$/.test(b.textContent.trim()));if(!buttons.length)continue;
             const spell=src.matches('.tm-spell');
-            const origin=src.closest('.tm-feature-group')?.querySelector('summary')?.textContent||src.closest('.tm-weapon-card')?.parentElement.closest('.tm-weapon-card')?.querySelector('strong')?.textContent||src.querySelector('header small')?.textContent||(spell?'Магия':src.closest('[data-section=attacks]')?'Атаки':'Особенности');
+            const bookmark=!!src.closest('[data-section=favorites]');const origin=bookmark?'Закладки 1d20':src.closest('.tm-feature-group')?.querySelector('summary')?.textContent||src.closest('.tm-weapon-card')?.parentElement.closest('.tm-weapon-card')?.querySelector('strong')?.textContent||src.querySelector('header small')?.textContent||(spell?'Магия':src.closest('[data-section=attacks]')?'Атаки':'Особенности');
             const anchor=src.querySelector('[data-eqid],[data-slug],[data-gear-id],[data-gear-spell-id]');
-            const model=dashboardActionModel({name,origin,spell,kind:cardActionType(src),gearSpellKey:src.dataset.gearSpellKey||'',eqid:anchor?.dataset.eqid||'',slug:anchor?.dataset.slug||'',ability:anchor?.dataset.ability||'',gearId:anchor?.dataset.gearId||'',search:src.closest('.tm-spell-entry')?.dataset.search||''},keyCounts);
-            model.types=cardActionTypes(src);models.push({model,heading,buttons,dynamic:src.querySelector(':scope > .tm-dynamic-feature'),tabs:[...src.querySelectorAll('.tm-slot-tab')].filter(own),facts:src.querySelector(':scope > .tm-spell-quickfacts'),tags:src.querySelector(':scope > .tm-spell-tags'),result:src.querySelector(':scope > .tm-spell-result')});
+            const model=dashboardActionModel({name,origin,spell,kind:cardActionType(src),gearSpellKey:src.dataset.gearSpellKey||'',eqid:anchor?.dataset.eqid||'',slug:anchor?.dataset.slug||src.dataset.bookmarkSlug||'',ability:anchor?.dataset.ability||'',gearId:anchor?.dataset.gearId||'',search:(src.closest('.tm-spell-entry')?.dataset.search||'')+' '+(src.dataset.bookmarkSlug||'')},keyCounts);
+            model.types=cardActionTypes(src);model.bookmark=bookmark;models.push({model,heading,buttons,dynamic:src.querySelector(':scope > .tm-dynamic-feature'),tabs:[...src.querySelectorAll('.tm-slot-tab')].filter(own),facts:src.querySelector(':scope > .tm-spell-quickfacts'),tags:src.querySelector(':scope > .tm-spell-tags'),result:src.querySelector(':scope > .tm-spell-result')});
         }return models;
     }
     function mountActionDashboard(d,c){
@@ -4182,16 +4182,17 @@
         const save=()=>{try{localStorage.setItem(stateKey,JSON.stringify(state));}catch(_){count.title='Не удалось сохранить настройки';}};
         const chips=el('div','tm-dashboard-chips');filters.append(chips);
         filter.hidden=true;
-        const chipButtons=new Map();for(const [key,label,color] of [['all','Все','#c4b5fd'],['favorites','★','#fbbf24'],['recent','↶','#67e8f9'],...dashboardGroups]){const b=el('button','tm-dashboard-chip',label);b.type='button';b.style.setProperty('--chip',color);b.title=key==='favorites'?'Избранное':key==='recent'?'Недавние броски и применения':label;b.onclick=()=>{quick=key;filter.value=key==='favorites'||key==='recent'?'all':key;update();};chips.append(b);chipButtons.set(key,b);}
+        const chipButtons=new Map();for(const [key,label,color] of [['all','Все','#c4b5fd'],['favorites','★','#fbbf24'],['recent','↶','#67e8f9'],['bookmarks','🔖','#c4b5fd'],...dashboardGroups]){const b=el('button','tm-dashboard-chip',label);b.type='button';b.style.setProperty('--chip',color);b.title=key==='favorites'?'Избранное':key==='recent'?'Недавние броски и применения':key==='bookmarks'?'Закладки 1d20':label;b.onclick=()=>{quick=key;filter.value=key==='favorites'||key==='recent'||key==='bookmarks'?'all':key;update();};chips.append(b);chipButtons.set(key,b);}
         if(dashboardFilter!=='all')quick=dashboardFilter;
         const mirrorControl=(id,label)=>{const src=d.querySelector('#'+id);if(!src)return;const wrap=el('label','','');const n=src.cloneNode(true);n.removeAttribute('id');n.removeAttribute('class');if(src.type==='checkbox'){n.checked=src.checked;wrap.append(n,document.createTextNode(' '+label));}else{n.value=src.value;wrap.append(document.createTextNode(label+' '),n);}n.onchange=()=>{if(src.type==='checkbox')src.checked=n.checked;else src.value=n.value;src.dispatchEvent(new Event('change',{bubbles:true}));if(src.isConnected&&id!=='tm-roll-mode')renderDrawer();};filters.append(wrap);};
         mirrorControl('tm-roll-mode','Бросок');mirrorControl('tm-critical','Крит.');mirrorControl('tm-attack-count','Атак');
-        const groups=new Map();for(const [key,label,color] of dashboardGroups){const g=el('details','tm-dashboard-group');g.style.setProperty('--group-color',color);g.dataset.kind=key;g.open=disclosure['group:'+key]===true;const summary=el('summary','',label),num=el('span','tm-dashboard-count','0');summary.append(num);const grid=el('div','tm-dashboard-grid');g.append(summary,grid);g.addEventListener('toggle',()=>{if(g.isConnected&&!temporaryDisclosure&&g.open!==(disclosure['group:'+key]===true)){disclosure['group:'+key]=g.open;saveDisclosure();}});body.append(g);groups.set(key,{g,grid,num});}
+        const groups=new Map();for(const [key,label,color] of [...dashboardGroups,['bookmarks','🔖 Закладки 1d20','#c4b5fd']]){const g=el('details','tm-dashboard-group');g.style.setProperty('--group-color',color);g.dataset.kind=key;g.open=disclosure['group:'+key]===true;const summary=el('summary','',label),num=el('span','tm-dashboard-count','0');summary.append(num);const grid=el('div','tm-dashboard-grid');g.append(summary,grid);g.addEventListener('toggle',()=>{if(g.isConnected&&!temporaryDisclosure&&g.open!==(disclosure['group:'+key]===true)){disclosure['group:'+key]=g.open;saveDisclosure();}});body.append(g);groups.set(key,{g,grid,num});}
         const entries=[];
         const makeProxy=(source,label,id)=>{const b=el('button','tm-rb',label||source.textContent.trim());b.type='button';b.disabled=source.disabled;if(source.dataset.modeButtonTypes)b.dataset.modeButtonTypes=source.dataset.modeButtonTypes;const hint=source.dataset.tmTooltip||source.title;if(hint){addSheetHint(b,hint);liveHintSources.set(b,source);}b.onclick=()=>{if(source.isConnected&&!source.disabled){if(!source.matches('.tm-spell-share,[data-composer-entry]')&&!/описание|справочник/i.test(source.textContent)){state.recent=[id,...state.recent.filter(x=>x!==id)].slice(0,12);save();}const previous=journalContext;const src=source.closest('.tm-spell,.tm-weapon-card');const desc=source.matches('.tm-spell-share,[data-gear-spell-roll=info]')||/^Описание(?: в чат)?$/.test(source.textContent.trim());const durationText=src?.querySelector('.tm-fact-duration');const types=source.dataset.modeButtonTypes?.split(/\s+/)|| (src?cardActionTypes(src):[]);const costTypes=types.filter(x=>journalCostKeys.includes(x));journalContext={skip:desc,record:!desc,activation:costTypes.length===1?costTypes[0]:'',name:src?.querySelector('strong')?.textContent.trim()||source.textContent.trim(),duration:/применить|активировать/i.test(source.textContent)?journalDuration(durationText?.dataset.tmTooltip||durationText?.title||durationText?.textContent):0};try{invokeRollAction(source);}finally{journalContext=previous;}if(root.isConnected)update();}};return b;};
         for(const binding of collectDashboardActions(d)){
             const {model,heading,buttons,tabs,facts,tags,result,dynamic}=binding;
-            const {id,name,kind,origin}=model;const group=groups.get(kind)||groups.get('unknown'),card=el('article','tm-dashboard-card');card.dataset.kind=kind;const title=el('strong','',name);const hint=heading.dataset.tmTooltip||heading.title;if(hint){addSheetHint(title,hint);title.tabIndex=0;}card.append(title);
+            const {id,name,kind,origin}=model;const group=groups.get(model.bookmark?'bookmarks':kind)||groups.get('unknown'),card=el('article','tm-dashboard-card');card.dataset.kind=kind;const title=el('strong','',name);const hint=heading.dataset.tmTooltip||heading.title;if(hint){addSheetHint(title,hint);title.tabIndex=0;}card.append(title);
+            if(model.bookmark){const note=el('small','','Закладка · не подтверждает владение');note.style.fontSize='10px';card.append(note);}
             title.title=[title.title,origin].filter(Boolean).join('\n');title.tabIndex=0;
             liveHintSources.set(title,heading);
             title.dataset.tmHintOrigin=origin;
@@ -4224,7 +4225,7 @@
         }
         const special=el('details','tm-dashboard-group');special.open=disclosure.special===true;special.addEventListener('toggle',()=>{if(special.isConnected&&!temporaryDisclosure&&special.open!==(disclosure.special===true)){disclosure.special=special.open;saveDisclosure();}});special.style.setProperty('--group-color','#fbbf24');const specialTitle=el('summary','','Избранное'),specialGrid=el('div','tm-dashboard-grid');special.append(specialTitle,specialGrid);body.prepend(special);
         const update=()=>{dashboardQuery=search.value;dashboardFilter=filter.value;dashboardQuick=quick;const q=dashboardQuery.trim().toLowerCase();const isSpecial=quick==='favorites'||quick==='recent';const order=quick==='favorites'?state.favorites:state.recent;let total=0;
-            for(const x of entries){const favored=state.favorites.includes(x.id);x.star.textContent=favored?'★':'☆';x.star.title=favored?'Убрать из избранного':'Добавить в избранное';x.star.setAttribute('aria-pressed',String(favored));x.star.setAttribute('aria-label',x.star.title);x.card.draggable=quick==='favorites'&&favored;for(const b of x.card.querySelectorAll('[data-mode-button-types]'))b.hidden=!isSpecial&&quick!=='all'&&!b.dataset.modeButtonTypes.split(/\s+/).includes(quick);x.card.hidden=!(isSpecial?order.includes(x.id):quick==='all'||(x.types||[x.kind]).includes(quick))||!x.text.includes(q);if(!x.card.hidden)total++;}
+            for(const x of entries){const favored=state.favorites.includes(x.id);x.star.textContent=favored?'★':'☆';x.star.title=favored?'Убрать из избранного':'Добавить в избранное';x.star.setAttribute('aria-pressed',String(favored));x.star.setAttribute('aria-label',x.star.title);x.card.draggable=quick==='favorites'&&favored;for(const b of x.card.querySelectorAll('[data-mode-button-types]'))b.hidden=!isSpecial&&quick!=='all'&&quick!=='bookmarks'&&!b.dataset.modeButtonTypes.split(/\s+/).includes(quick);x.card.hidden=!(isSpecial?order.includes(x.id):quick==='all'||(quick==='bookmarks'?x.group===groups.get('bookmarks'):(x.types||[x.kind]).includes(quick)))||!x.text.includes(q);if(!x.card.hidden)total++;}
             if(isSpecial){const byId=new Map(entries.map(x=>[x.id,x.card]));orderDashboardCards(specialGrid,order.map(id=>byId.get(id)).filter(Boolean));}else{const cardsByGroup=new Map();for(const x of entries){if(!cardsByGroup.has(x.group.grid))cardsByGroup.set(x.group.grid,[]);cardsByGroup.get(x.group.grid).push(x.card);}for(const [grid,cards] of cardsByGroup)orderDashboardCards(grid,cards);}special.hidden=!isSpecial;specialTitle.textContent=(quick==='favorites'?'Избранное · перетащи для сортировки':'Недавние действия')+' · '+total;
             temporaryDisclosure=!!q||quick!=='all';for(const [key,{g,grid,num}] of groups){const n=[...grid.children].filter(x=>!x.hidden).length;g.hidden=isSpecial||!n;num.textContent=String(n);const desired=temporaryDisclosure?(!isSpecial&&n>0):disclosure['group:'+key]===true;if(g.open!==desired)g.open=desired;}const specialDesired=isSpecial?true:disclosure.special===true;if(special.open!==specialDesired)special.open=specialDesired;for(const [key,b] of chipButtons)b.setAttribute('aria-pressed',String(key===quick));count.textContent='Найдено: '+total;heading.textContent=(body.hidden?'›':'⌄')+' Действия · '+total;};search.oninput=update;search.onkeydown=e=>{if(e.key==='Escape'&&search.value){e.preventDefault();e.stopPropagation();search.value='';update();}};filter.onchange=()=>{quick=filter.value;update();};d.append(root);update();mountCombatCenter(root,c);
     }
@@ -4306,7 +4307,7 @@
         // Keep the bound source buttons interactive in the social sheet.
         hide(d.querySelector('#tm-critical')?.closest('label'));
         hide(sec('dice'));
-        const cardSources=d.querySelectorAll('[data-section=abilities] .tm-weapon-card,[data-section=magic] .tm-spell-entry>.tm-spell');
+        const cardSources=d.querySelectorAll('[data-section=abilities] .tm-weapon-card,[data-section=magic] .tm-spell-entry>.tm-spell,[data-section=favorites] .tm-spell-entry>.tm-spell');
         for(const src of cardSources){
             const spell=src.matches('.tm-spell');
             const combatSpell=spell&&!!src.querySelector('[data-spell-roll=attack],[data-spell-roll=damage]');
@@ -4377,7 +4378,8 @@
 
         const equipmentSpells=gearSpellEntries(activeChar);
         const charSpellSlugs = uniqueCharSpells.map(s => typeof s === 'string' ? s : s.slug).filter(Boolean);
-        const favItems = [], favSpells = [];
+        const favItems = [], favSpells = [], favReferences = [];
+        const addBookmark=(type,slug)=>{if(typeof slug!=='string'||!/^[a-z0-9-]{1,120}$/.test(slug))return;const list=type==='items'?favItems:type==='spells'?favSpells:null;if(list){if(!list.includes(slug))list.push(slug);}else if(['feats','glossary'].includes(type)&&!favReferences.some(x=>x.type===type&&x.slug===slug))favReferences.push({type,slug});};
         try {
             const fav = JSON.parse(localStorage.getItem('dnd_favorites'));
             const cleanName = (activeChar.charName || '').replace(/\s*\(копия\)/gi, '').trim().toLowerCase();
@@ -4385,12 +4387,10 @@
             if (grp && fav?.member) {
                 Object.entries(fav.member).forEach(([k, ids]) => {
                     if (!Array.isArray(ids) || !ids.includes(grp.id)) return;
-                    if (k.startsWith('items/')) favItems.push(k.replace('items/', ''));
-                    if (k.startsWith('spells/')) favSpells.push(k.replace('spells/', ''));
+                    const [type,slug,...rest]=k.split('/');if(!rest.length)addBookmark(type,slug);
                 });
             } else {
-                (fav?.items?.items || []).forEach(s => favItems.push(s));
-                (fav?.items?.spells || []).forEach(s => favSpells.push(s));
+                for(const type of ['items','spells','feats','glossary'])if(Array.isArray(fav?.items?.[type]))fav.items[type].forEach(s=>addBookmark(type,s));
             }
         } catch (e) {}
         ensureSpellsLoaded([...new Set([...charSpellSlugs,...favSpells,...equipmentSpells.map(x=>x.a.spellSlug)])]);
@@ -4596,17 +4596,16 @@
         h += '</div>';
 
         captureSection("skills");
-        // 8. Спойлер: Избранное из закладок
-        if (favItems.length || favSpells.length) {
-            h += '<details class="tm-favorites" style="margin-top:8px;border:1px solid #4c1d95;border-radius:6px;padding:4px 6px;background:#1e1b2e"><summary style="cursor:pointer;font-weight:700;color:#a78bfa">Из закладок (' + (favItems.length + favSpells.length) + ')</summary><div style="display:flex;flex-direction:column;gap:4px;margin-top:6px">';
-            favSpells.forEach(s => { h += renderSpellBtn(s, ''); });
-            favItems.forEach(s => {
-                const nm = s.replace(/-x(dmg|phb)$|-aud$|-crcotn$|-fraif$|-bmt$/g, '').replace(/-/g, ' ');
-                h += '<button class="tm-rb" style="display:flex;justify-content:space-between;border-color:#6d28d9" data-use="✨ ' + esc(nm) + '"><span>✨ ' + esc(nm) + '</span><span style="color:#a78bfa">в чат</span></button>';
-            });
-            h += '</div></details>';
+        // 8. Native 1d20 bookmarks: separate presentation, same bound spell actions.
+        if (favItems.length || favSpells.length || favReferences.length) {
+            h += '<details class="tm-favorites"><summary>Из закладок ('+(favItems.length+favSpells.length+favReferences.length)+')</summary><div class="tm-spell-grid">';
+            for(const slug of favSpells){const info=spellInfo(slug,spCache),known=uniqueCharSpells.find(x=>(typeof x==='string'?x:x?.slug)===slug);h+='<div class="tm-spell-entry" data-search="'+esc([slug,info.name,info.nameEn,info.school,'закладки'].filter(Boolean).join(' ').toLowerCase())+'">'+renderSpellBtn(slug,typeof known==='object'?known.name:'',typeof known==='object'?known:null)+'</div>';}
+            for(const {type,slug} of [...favItems.map(slug=>({type:'items',slug})),...favReferences]){
+                const nm=slug.replace(/-x(dmg|phb)$|-aud$|-au$|-crcotn$|-fraif$|-bmt$/g,'').replace(/-/g,' ');
+                h+='<article class="tm-weapon-card tm-bookmark-reference" data-bookmark-type="'+esc(type)+'" data-bookmark-slug="'+esc(slug)+'" data-action-types="unknown"><strong tabindex="0">'+esc(nm)+'</strong><small>Закладка · справочник</small><button type="button" class="tm-rb tm-bookmark-description">Описание в чат</button></article>';
+            }
+            h+='</div></details>';
         }
-
         captureSection("favorites");
         h += '<div class="tm-sec">Таланты</div><div id="tm-feats"></div>';
         h += '<div class="tm-sec">Особенности персонажа</div><div id="tm-features"></div>';
@@ -4839,6 +4838,7 @@
         if(index===null&&!enabled&&!readComposerLinks(activeChar)[id]?.length){card.remove();continue;}
         if(enabled&&ability)for(const b of card.querySelectorAll('.tm-gear-structured'))if(!b.dataset.gearKind.endsWith(':info'))b.remove();
     }
+    for(const card of d.querySelectorAll('.tm-bookmark-reference')){const type=card.dataset.bookmarkType,slug=card.dataset.bookmarkSlug,title=card.querySelector('strong'),button=card.querySelector('.tm-bookmark-description');referenceHint(title,type,slug,title.textContent);const desc=referenceButton(type,slug,title.textContent);button.replaceWith(desc);}
     consolidateCombatFeatures(d);
     if(!['sheet','actions'].includes(d.dataset.mode))for(const b of d.querySelectorAll('[data-weapon-roll=damage]')){mountWeaponTraits(b.closest('.tm-weapon-card'),activeChar,b);mountWeaponOptions(b.closest('.tm-weapon-card'),activeChar,b);}
     mountAttackComposers(d,activeChar);
