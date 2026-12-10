@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      27.7
-// @description  v27.7: bookmark consumables, attunement and item restrictions
+// @version      28.0
+// @description  v28.0: creature bookmark stat blocks and independent rolls
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -2545,15 +2545,15 @@
         return (details+(details?'\n\n':'')+root.textContent.trim()).replace(/[ \t]+/g,' ').replace(/\n\s*\n/g,'\n\n').slice(0,14000);
     }
     async function loadReference(type,slug){
-        if(!['feats','glossary','items'].includes(type)||! /^[a-z0-9-]{1,120}$/.test(slug))return null;
+        if(!['feats','glossary','items','bestiary','monsters'].includes(type)||! /^[a-z0-9-]{1,120}$/.test(slug))return null;
         const key=type+':'+slug, storage='tm_reference_v1:'+key;
         if(referenceMemory.has(key))return referenceMemory.get(key);
         try{const cached=JSON.parse(localStorage.getItem(storage)||'null');if(cached?.text&&(type!=='items'||cached.itemMeta===3)&&Date.now()-cached.at<7*86400000){referenceMemory.set(key,cached);return cached;}}catch(_){}
         if(referencePending.has(key))return referencePending.get(key);
         if((referenceRetry.get(key)||0)>Date.now())return null;
         const job=(async()=>{try{
-            const r=await fetch('/wp-json/dnd/v1/item-html/'+type+'/'+slug,{credentials:'same-origin'});
-            if(!r.ok)throw Error('HTTP '+r.status);const data=await r.json();const text=referenceText(data.html||'',type);if(!text)throw Error('No description');
+            let r=await fetch('/wp-json/dnd/v1/item-html/'+type+'/'+slug,{credentials:'same-origin'});if(!r.ok&&bookmarkCreatureType(type))r=await fetch('/wp-json/dnd/v1/item-html/'+(type==='bestiary'?'monsters':'bestiary')+'/'+slug,{credentials:'same-origin'});
+            if(!r.ok)throw Error('HTTP '+r.status);const data=await r.json();const text=bookmarkCreatureType(type)?creatureReferenceText(data.html||''):referenceText(data.html||'',type);if(!text)throw Error('No description');
             const item={text,title:String(data.title||slug),at:Date.now()};if(type==='items'){const doc=new DOMParser().parseFromString(data.html||'','text/html');const root=doc.querySelector('main.detail');item.itemMeta=3;const artNode=root?.querySelector('.detail-art');const rawArt=artNode?.querySelector('img[src]')?.getAttribute('src')||artNode?.getAttribute('src')||artNode?.getAttribute('style')?.match(/url\(\s*['"]?([^'"\)]+)['"]?\s*\)/i)?.[1];try{if(rawArt){const u=new URL(rawArt,location.origin);if(u.origin===location.origin&&u.protocol==='https:'&&!u.username&&!u.password)item.art=u.href;}}catch(_){}item.tags=[...root?.querySelectorAll('.tag-row .tag')||[]].map(n=>n.textContent.trim()).slice(0,20);const description=[...root?.querySelectorAll('section.block')||[]].find(n=>/^(Опис|Description)$/i.test(n.querySelector('.block-label')?.textContent.trim()||''))?.querySelector('.block-body')||root?.querySelector('.prose');item.tables=bookmarkItemTables(description);item.spellContexts={};item.spellLinks=[...description?.querySelectorAll('a[href]')||[]].flatMap(n=>{try{const u=new URL(n.getAttribute('href'),location.origin);const m=u.pathname.match(/^\/spells\/([a-z0-9-]+)\/?$/);if(u.origin!==location.origin||!m)return [];const block=n.closest('p,li,td')||n.parentElement;const context=String(block?.textContent||n.textContent||'').trim().slice(0,2000);(item.spellContexts[m[1]]??=[]).push(context);return [m[1]];}catch(_){return [];}}).slice(0,50);}referenceMemory.set(key,item);
             try{localStorage.setItem(storage,JSON.stringify(item));}catch(_){}return item;
         }catch(_){referenceRetry.set(key,Date.now()+60000);return null;}})();
@@ -4388,6 +4388,53 @@
             host.append(det);
         }
     }
+    function bookmarkCreatureType(type){return type==='bestiary'||type==='monsters';}
+    function bookmarkCreatureFacts(text){
+        const t=String(text||'').replace(/[−–]/g,'-'),facts={},stats={},saves={};
+        const fields={ac:/^(?:КД|КБ|AC|Armor Class|Клас Броні|Класс Доспеха)\s*:?\s*(\d{1,3})/imu,hp:/^(?:ХП|HP|Hit Points|Хіти|Хиты|Очки здоров'я|Очки здоровья)\s*:?\s*(\d{1,5})/imu,initiative:/^(?:Initiative|Ініціатива|Инициатива)\s*:?\s*([+-]?\d{1,3})/imu,speed:/^(?:Speed|Швидкість|Скорость)\s*:?\s*([^\n]+)/imu};
+        for(const [k,re] of Object.entries(fields)){const m=t.match(re);if(m)facts[k]=k==='speed'?m[1].trim():Number(m[1]);}
+        const names={str:'STR|СИЛ|Сила|Strength',dex:'DEX|СПР|ЛОВ|Спритність|Ловкость|Dexterity',con:'CON|СТА|ТЕЛ|Статура|Телосложение|Constitution',int:'INT|ІНТ|ИНТ|Інтелект|Интеллект|Intelligence',wis:'WIS|МУД|Мудрість|Мудрость|Wisdom',cha:'CHA|ХАР|Харизма|Charisma'};
+        for(const [k,name] of Object.entries(names)){
+            const m=t.match(new RegExp('(?:^|\\n|\\s)'+ '(?:'+name+')\\s*:?\\s*(\\d{1,2})\\s*(?:\\(\\s*([+-]\\d{1,2})\\s*\\))?','iu'));
+            if(m&&Number(m[1])>=1&&Number(m[1])<=30)stats[k]={score:Number(m[1]),mod:m[2]!==undefined?Number(m[2]):Math.floor((Number(m[1])-10)/2)};
+        }
+        const saveLine=t.match(/^(?:Saving Throws|Ряткидки|Рятівні кидки|Спасброски)\s*:?\s*([^\n]+)/imu)?.[1]||'';
+        for(const [k,name] of Object.entries(names)){const m=saveLine.match(new RegExp('(?:'+name+')\\s*([+-]\\d{1,2})','iu'));if(m)saves[k]=Number(m[1]);}
+        return {facts,stats,saves};
+    }
+    function creatureReferenceText(html){
+        const doc=new DOMParser().parseFromString(html,'text/html'),root=doc.querySelector('main.detail')||doc.querySelector('main')||doc.body;
+        root.querySelectorAll('script,style,button,svg,nav,footer').forEach(n=>n.remove());
+        const details=[...root.querySelectorAll('.def-cell,.stats .stat')].map(n=>{const k=n.querySelector('.k,.stat-label')?.textContent.trim(),v=n.querySelector('.v,.stat-value')?.textContent.trim();return k&&v?k+': '+v:'';}).filter(Boolean);
+        root.querySelectorAll('p,h1,h2,h3,h4,li,tr,br,.def-cell,.stat').forEach(n=>n.append(doc.createTextNode('\n')));
+        return (details.join('\n')+'\n'+root.textContent).replace(/[ \t]+/g,' ').replace(/\n[ \t]+/g,'\n').replace(/\n{3,}/g,'\n\n').trim().slice(0,30000);
+    }
+    function mountBookmarkCreature(entry,c,el){
+        if(!bookmarkCreatureType(entry.bookmarkType)||entry.creatureMounted)return;entry.creatureMounted=true;
+        const panel=el('details','tm-bookmark-linked-spell'),summary=el('summary','','🐉 Характеристики и броски'),host=el('div','tm-bookmark-item-rolls');panel.append(summary,host);entry.card.append(panel);
+        let loaded=false,busy=false;
+        const load=async()=>{
+            if(loaded||busy||!panel.open)return;busy=true;host.replaceChildren(el('small','','Загрузка существа…'));
+            try{
+                const item=await loadReference(entry.bookmarkType,entry.bookmarkSlug);
+                if(!panel.isConnected)return;if(!item)throw Error('Не удалось загрузить');
+                host.replaceChildren();const {facts,stats,saves}=bookmarkCreatureFacts(item.text);
+                const title=entry.card.querySelector('.tm-dashboard-card-head strong');if(title)title.textContent=item.title;
+                const info=el('div','tm-bookmark-resource');info.style.cssText='display:flex;gap:8px;flex-wrap:wrap';
+                for(const [k,label] of [['ac','КД'],['hp','ХП'],['speed','Скорость']])if(facts[k]!==undefined)info.append(el('strong','',label+' '+facts[k]));
+                host.append(info);
+                const mode=el('select');for(const [v,label] of [['normal','Обычный'],['adv','Преимущество'],['dis','Помеха']])mode.add(new Option(label,v));host.append(mode);
+                const roll=(label,bonus,kind)=>{const b=el('button','tm-rb',label+' · '+fmt(bonus));b.type='button';b.onclick=()=>{const old=journalContext,groupKey='bookmark-creature:'+entry.bookmarkSlug;const formula=checkDice(mode.value,false)+fmt(bonus);journalContext={name:item.title+' · '+label,groupName:item.title,groupKey,phase:kind,record:true};try{pushRoll('&{template:default} {{name='+chatSpellText(item.title,120)+'}} {{Результат=[['+formula+']]}}'+spellChatField('Проверка',label)+spellChatField('Расчёт','Бонус существа '+fmt(bonus)),item.title+' · '+label,kind);}finally{journalContext=old;}};host.append(b);return b;};
+                if(facts.initiative!==undefined)roll('Инициатива',facts.initiative,'check');
+                else if(stats.dex)roll('Инициатива (Ловкость, уточните бонус)',stats.dex.mod,'check');
+                for(const [k,v] of Object.entries(stats)){roll(STATS[k]+' ('+v.score+')',v.mod,'check');}
+                for(const [k,v] of Object.entries(saves))roll('Спасбросок · '+STATS[k],v,'save');
+                if(!Object.keys(stats).length)host.append(el('small','','Характеристики не распознаны. Броски не подставляются автоматически.'));
+                const description=el('details','tm-bookmark-linked-spell');description.append(el('summary','','Полное описание'),el('p','',item.text));description.lastChild.style.whiteSpace='pre-wrap';host.append(description);
+                const send=el('button','tm-rb','Описание существа в чат');send.type='button';send.onclick=()=>sendReferenceDescription(item.title,item.text);host.append(send);loaded=true;
+            }catch(_){host.replaceChildren(el('small','','Не удалось загрузить существо. Проверьте справочник.'));const retry=el('button','tm-rb','Повторить');retry.type='button';retry.onclick=load;host.append(retry);}finally{busy=false;}
+        };panel.addEventListener('toggle',load);
+    }
     function mountBookmarkItemActions(entry,c,el){
         if(entry.bookmarkType!=='items'||entry.itemLoaded||entry.itemLoading)return;entry.itemLoading=true;
         const host=el('div','tm-bookmark-item-rolls'),status=el('small','','Загрузка описания…');host.append(status);entry.card.append(host);
@@ -4426,7 +4473,7 @@
         const bar=el('div','tm-native-bookmark-toolbar'),search=el('input');search.type='search';search.placeholder='Поиск в закладках…';search.value=prefs.query||'';search.setAttribute('aria-label','Поиск в закладках');const select=el('select');select.setAttribute('aria-label','Группа закладок');const groupRows=[['@all','Все группы'],['@general','Загальне'],...lib.groups.map(g=>[g.id,g.name])];const belongs=(x,id)=>id==='@all'||(id==='@general'?x.groups.length===0:x.groups.includes(id));
         for(const [id,name] of groupRows)select.add(new Option(name+' · '+lib.rows.filter(x=>belongs(x,id)).length,id));select.value=group;bar.append(select,search);const tabs=el('div','tm-bookmark-category-grid');bar.append(tabs);panel.append(bar);const grid=el('div','tm-dashboard-grid'),empty=el('small','','В этой группе нет подходящих закладок');panel.append(grid,empty);root.append(panel);
         const refresh=()=>{const rows=lib.rows.filter(x=>belongs(x,group));const types=[...new Set(rows.map(x=>x.type))];if(category!=='all'&&!types.includes(category))category='all';tabs.replaceChildren();for(const type of ['all',...types]){const b=el('button','tm-bookmark-category');const label=type==='all'?'▦ Все':BOOKMARK_TYPES[type]||'📁 '+type;const space=label.indexOf(' ');b.append(el('span','tm-bookmark-category-icon',label.slice(0,space)),el('span','tm-bookmark-category-label',label.slice(space+1)),el('span','tm-bookmark-category-count',String(rows.filter(x=>type==='all'||x.type===type).length)));b.dataset.type=type;b.type='button';b.setAttribute('aria-pressed',String(category===type));b.onclick=()=>{category=type;refresh();};tabs.append(b);}
-        const q=search.value.trim().toLowerCase();let n=0;for(const x of entries){const row=lib.rows.find(r=>r.type===x.bookmarkType&&r.slug===x.bookmarkSlug);const show=!!row&&belongs(row,group)&&(category==='all'||row.type===category)&&[x.text,x.card.textContent.toLowerCase()].join(' ').includes(q);x.card.hidden=!show;if(show){n++;if(panel.open)mountBookmarkItemActions(x,c,el);}}total.textContent=n+'/'+rows.length;empty.hidden=n>0;prefs.group=group;prefs.category=category;prefs.query=search.value;save();};
+        const q=search.value.trim().toLowerCase();let n=0;for(const x of entries){const row=lib.rows.find(r=>r.type===x.bookmarkType&&r.slug===x.bookmarkSlug);const show=!!row&&belongs(row,group)&&(category==='all'||row.type===category)&&[x.text,x.card.textContent.toLowerCase()].join(' ').includes(q);x.card.hidden=!show;if(show){n++;if(panel.open){mountBookmarkItemActions(x,c,el);mountBookmarkCreature(x,c,el);}}}total.textContent=n+'/'+rows.length;empty.hidden=n>0;prefs.group=group;prefs.category=category;prefs.query=search.value;save();};
         for(const x of entries){grid.append(x.card);x.star.hidden=true;x.card.draggable=false;}
         select.onchange=()=>{group=select.value;category='all';refresh();};search.oninput=refresh;panel.addEventListener('toggle',()=>{if(panel.isConnected){prefs.open=panel.open;save();if(panel.open)refresh();}});refresh();return panel;
     }
