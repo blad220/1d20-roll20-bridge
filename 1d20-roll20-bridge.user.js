@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      28.3
-// @description  v28.3: independent creature instances, health and resource identity
+// @version      28.4
+// @description  v28.4: creature legendary resources, defenses and manual conditions
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -4471,7 +4471,48 @@
         const refresh=()=>{value.textContent=(n===null?'?':n)+' / '+max;minus.disabled=n===null||n===0;plus.disabled=n===null||n===max;};
         const set=v=>{n=v;try{localStorage.setItem(key,String(v));}catch(_){}refresh();};for(const b of [minus,plus,reset])b.type='button';minus.onclick=()=>set(n-1);plus.onclick=()=>set(n+1);reset.onclick=()=>set(max);box.append(el('small','','Использования'),minus,value,plus,reset);card.append(box);refresh();
     }
-    function mountBookmarkCreatureActions(host,item,slug,mode,el,owner){
+    function bookmarkCreatureDefenses(text){
+        const labels={resistance:/^(?:Damage Resistances|Resistances|Стійкість до шкоди|Опір шкоді|Стійкості|Сопротивление урону|Сопротивления)\s*:?\s*(.+)$/imu,vulnerability:/^(?:Damage Vulnerabilities|Vulnerabilities|Вразливість до шкоди|Вразливості|Уязвимость к урону|Уязвимости)\s*:?\s*(.+)$/imu,damageImmune:/^(?:Damage Immunities|Імунітет до шкоди|Імунітети до шкоди|Иммунитет к урону|Иммунитеты к урону)\s*:?\s*(.+)$/imu,conditionImmune:/^(?:Condition Immunities|Імунітет до станів|Імунітети до станів|Иммунитет к состояниям|Иммунитеты к состояниям)\s*:?\s*(.+)$/imu};
+        const out={};for(const [k,re] of Object.entries(labels)){const m=String(text||'').match(re);if(m&&m[1].trim())out[k]=m[1].trim();}return out;
+    }
+    function bookmarkCreatureLegendary(text){
+        const t=String(text||''),out={};
+        const actions=t.match(/(?:can take|has|може виконати|може здійснити|має|может совершить|может выполнить|имеет)\s+(\d{1,2})\s+(?:legendary actions?|легендарн\p{L}*\s+(?:ді\p{L}*|действи\p{L}*))/iu)||t.match(/(?:Legendary Action Uses|Використання легендарних дій|Использования легендарных действий)\s*:\s*(\d{1,2})/iu);
+        const resist=t.match(/(?:Legendary Resistance|Легендарн\p{L}*\s+(?:опір|стійкість|сопротивлен\p{L}*))\s*\(\s*(\d{1,2})\s*\/\s*(?:day|день|добу|сутки)\s*\)/iu);
+        if(actions&&Number(actions[1])>0)out.actions=Number(actions[1]);if(resist&&Number(resist[1])>0)out.resistance=Number(resist[1]);return out;
+    }
+    function mountCreatureDefenses(host,item,el){
+        const defenses=bookmarkCreatureDefenses(item.text);if(!Object.keys(defenses).length)return;
+        const box=el('details','tm-bookmark-linked-spell');box.append(el('summary','','🛡 Защита и иммунитеты'));
+        for(const [k,label] of [['resistance','Сопротивления'],['vulnerability','Уязвимости'],['damageImmune','Иммунитеты к урону'],['conditionImmune','Иммунитеты к состояниям']])if(defenses[k]){const line=el('div');line.append(el('strong','',label),el('p','',defenses[k]));box.append(line);}
+        host.append(box);
+    }
+    function mountCreatureLegendary(host,item,slug,owner,el){
+        const limits=bookmarkCreatureLegendary(item.text),controls={};
+        for(const [k,label] of [['actions','Легендарные действия'],['resistance','Легендарные сопротивления']]){
+            const max=limits[k];if(!max)continue;
+            const key='tm_creature_legendary_v1:'+resourceKey(owner)+':'+slug+':'+k;
+            let n=null;try{const raw=localStorage.getItem(key);if(raw!==null&&/^\d+$/.test(raw)&&Number(raw)<=max)n=Number(raw);}catch(_){}
+            const box=el('div','tm-bookmark-resource');box.style.cssText='display:flex;flex-wrap:wrap;align-items:center;gap:5px';
+            const heading=el('small','',label),value=el('strong'),minus=el('button','tm-rb','−'),plus=el('button','tm-rb','+'),reset=el('button','tm-rb','Восстановить');
+            const refresh=()=>{value.textContent=(n===null?'?':n)+' / '+max;minus.disabled=n===null||n===0;plus.disabled=n===null||n===max;};
+            const set=v=>{n=Math.max(0,Math.min(max,v));try{localStorage.setItem(key,String(n));}catch(_){}refresh();};
+            const spend=cost=>{if(n===null)return alert('Сначала укажите ресурс кнопкой восстановления.');if(n<cost)return alert('Недостаточно отмеченных ресурсов. Броски остаются доступны.');set(n-cost);};
+            for(const b of [minus,plus,reset])b.type='button';minus.onclick=()=>spend(1);plus.onclick=()=>set(n+1);reset.onclick=()=>set(max);
+            addSheetHint(heading,k==='actions'?'Ручной ресурс легендарных действий. Восстановите согласно описанию существа.':'Ручной ресурс легендарных сопротивлений. Не изменяет результат спасброска автоматически.');
+            box.append(heading,minus,value,plus,reset);host.append(box);refresh();controls[k]={spend};
+        }return controls;
+    }
+    function mountCreatureConditions(host,row,el,save){
+        row.conditions=Array.isArray(row.conditions)?[...new Set(row.conditions.filter(k=>k!=='exhaustion'&&Object.prototype.hasOwnProperty.call(CONDITIONS,k)))]:[];
+        row.exhaustion=Number.isInteger(row.exhaustion)&&row.exhaustion>=0&&row.exhaustion<=6?row.exhaustion:0;
+        const box=el('details','tm-bookmark-linked-spell'),summary=el('summary'),active=el('div'),list=el('div');list.style.cssText='display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:4px';
+        const refresh=()=>{summary.textContent='Состояния · '+(row.conditions.length+(row.exhaustion?1:0));active.textContent=[...row.conditions.map(k=>CONDITIONS[k]),...(row.exhaustion?['Истощение '+row.exhaustion]:[])].join(' · ')||'Нет отмеченных состояний';};
+        for(const [k,label] of Object.entries(CONDITIONS)){if(k==='exhaustion')continue;const wrap=el('label'),input=el('input');input.type='checkbox';input.checked=row.conditions.includes(k);wrap.append(input,document.createTextNode(' '+label));addSheetHint(wrap,CONDITION_HINTS[k]||label);input.onchange=()=>{row.conditions=input.checked?[...new Set([...row.conditions,k])]:row.conditions.filter(x=>x!==k);save();refresh();};list.append(wrap);}
+        const exhaustion=el('label','','Истощение '),n=el('select');for(let i=0;i<=6;i++)n.add(new Option(String(i),String(i)));n.value=String(row.exhaustion);n.onchange=()=>{row.exhaustion=Number(n.value);save();refresh();};exhaustion.append(n);
+        const hint=el('small','','Информационные отметки: не меняют формулы, ХП и доступность бросков автоматически.');box.append(summary,active,list,exhaustion,hint);host.append(box);refresh();
+    }
+    function mountBookmarkCreatureActions(host,item,slug,mode,el,owner,legendary={}){
         const rows=bookmarkCreatureActions(item.text);if(!rows.length){host.append(el('small','','Разделы действий не распознаны; используйте полное описание.'));return;}
         const sections={traits:'Особенности',action:'Действия',bonus:'Бонусные действия',reaction:'Реакции',legendary:'Легендарные действия'};
         for(const [kind,label] of Object.entries(sections)){
@@ -4485,6 +4526,8 @@
                 if(row.attack!==null)button('🎯 Попадание · '+fmt(row.attack),()=>send('hit',' {{Попадание=[['+checkDice(mode.value,false)+fmt(row.attack)+']]}}'+spellChatField('Расчёт','Бонус атаки существа '+fmt(row.attack))+spellChatField('Дистанция',row.range)),row.text);
                 for(const d of row.damage){const avg=spellFormulaAverage(d.formula);button('🎲 Урон · '+d.formula+(avg===null?'':' · ≈ '+Number(avg.toFixed(1))),()=>send('damage',' {{Урон=[['+d.formula+']]}}'+spellChatField('Тип урона',d.type)+spellChatField('Условие',d.context)),row.text);const crit=row.attack!==null&&bookmarkCreatureCritical(d.formula);if(crit)button('💥 Крит · '+crit,()=>send('damage',' {{Урон=[['+crit+']]}}'+spellChatField('Тип урона',d.type)+spellChatField('Крит','Да')), 'Удваиваются только кости; применяйте вручную, если этот компонент относится к критическому попаданию.');}
                 mountCreatureRecharge(card,row,item,slug,owner,el);mountCreatureUses(card,row,slug,owner,el);
+                if(kind==='legendary'&&legendary.actions){const m=row.name.match(/(?:costs?|коштує|вартість|стоїть|стоимость)\s*:?\s*(\d{1,2})/iu);if(m&&Number(m[1])>0){const cost=Number(m[1]);button('Отметить расход · '+cost,()=>legendary.actions.spend(cost),'Ручное списание указанной стоимости; броски не расходуют ресурс.');}}
+
                 for(const save of row.saves)button('🛡 '+STATS[save.stat]+' · Сл '+save.dc,()=>send('save',spellChatField('Спасбросок цели',STATS[save.stat]+' · Сл '+save.dc)+spellChatField('Условие',save.context,800)),save.context);
                 const det=el('details','tm-bookmark-linked-spell');det.append(el('summary','','Описание'),el('p','',row.text));card.append(det);
                 button('Описание в чат',()=>sendReferenceDescription(item.title+' · '+row.name,row.text));group.append(card);
@@ -4510,7 +4553,7 @@
             picker.replaceChildren(new Option(item.title+' · справочник','reference'));
             for(const x of data.rows)picker.add(new Option(x.name,x.id));picker.value=data.selected;
             const x=selected();rename.disabled=remove.disabled=!x;body.replaceChildren();
-            if(x)mountCreatureInstanceHealth(body,x,el,save);
+            if(x){mountCreatureInstanceHealth(body,x,el,save);mountCreatureConditions(body,x,el,save);}
             render(body,x?{...item,title:x.name}:item,x?baseSlug+':instance:'+x.id:baseSlug);
         };
         picker.onchange=()=>{data.selected=picker.value;save();refresh();};refresh();
@@ -4560,7 +4603,9 @@
                 const saveGroup=el('details','tm-bookmark-linked-spell');saveGroup.append(el('summary','','Спасброски'));host.append(saveGroup);
                 for(const k of Object.keys(STATS)){const explicit=Object.prototype.hasOwnProperty.call(saves,k);if(explicit||stats[k])saveGroup.append(roll('Спасбросок · '+STATS[k]+(explicit?'':' (базовый)'),explicit?saves[k]:stats[k].mod,'save'));}
                 if(!Object.keys(stats).length)host.append(el('small','','Характеристики не распознаны. Броски не подставляются автоматически.'));
-                mountBookmarkCreatureActions(host,item,instanceSlug,mode,el,c);
+                mountCreatureDefenses(host,item,el);
+                const legendary=mountCreatureLegendary(host,item,instanceSlug,c,el);
+                mountBookmarkCreatureActions(host,item,instanceSlug,mode,el,c,legendary);
                 const description=el('details','tm-bookmark-linked-spell');description.append(el('summary','','Полное описание'),el('p','',item.text));description.lastChild.style.whiteSpace='pre-wrap';host.append(description);
                 const send=el('button','tm-rb','Описание существа в чат');send.type='button';send.onclick=()=>sendReferenceDescription(item.title,item.text);host.append(send);});loaded=true;
             }catch(_){host.replaceChildren(el('small','','Не удалось загрузить существо. Проверьте справочник.'));const retry=el('button','tm-rb','Повторить');retry.type='button';retry.onclick=load;host.append(retry);}finally{busy=false;}
