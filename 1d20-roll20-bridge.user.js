@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      28.5
-// @description  v28.5: independent creature spellcasting and manual magic resources
+// @version      28.6
+// @description  v28.6: creature quick switch, disclosure state and parser diagnostics
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -4519,7 +4519,7 @@
             const list=rows.filter(x=>x.section===kind);if(!list.length)continue;
             const group=el('details','tm-bookmark-linked-spell');group.append(el('summary','',label+' · '+list.length));host.append(group);
             for(const [index,row] of list.entries()){
-                const card=el('div','tm-bookmark-item-rolls');card.style.cssText='border-top:1px solid #7775;padding:6px 0';
+                const card=el('div','tm-bookmark-item-rolls');card.style.cssText='border:1px solid #7775;border-left:3px solid '+creatureDamageAccent(row.damage[0]?.type)+';border-radius:7px;padding:6px;margin:5px 0';
                 const title=el('strong','',row.name);addSheetHint(title,row.text);card.append(title);if(row.range)card.append(el('small','',row.range));
                 const send=(phase,fields)=>{const old=journalContext;const name=item.title+' · '+row.name; journalContext={name,groupName:name,groupKey:'bookmark-creature:'+slug+':'+kind+':'+index,phase,record:true,activation:''};try{return pushRoll('&{template:default} {{name='+chatSpellText(name,150)+'}}'+fields,name,phase==='hit'?'attack':phase==='damage'?'damage':phase==='save'?'save':'feature');}finally{journalContext=old;}};
                 const button=(label,fn,hint)=>{const b=el('button','tm-rb',label);b.type='button';b.onclick=fn;if(hint)addSheetHint(b,hint);card.append(b);};
@@ -4534,27 +4534,46 @@
             }
         }
     }
+    function creatureDisclosure(host,key){
+        let prefs={};try{prefs=JSON.parse(localStorage.getItem(key)||'{}')||{};}catch(_){}if(typeof prefs!=='object'||Array.isArray(prefs))prefs={};
+        const seen=new WeakSet();
+        const scan=()=>{const counts=new Map();for(const node of host.querySelectorAll('details')){
+            const label=(node.querySelector(':scope > summary')?.textContent||'').trim().replace(/\s*·\s*\d+$/,'');const parent=node.parentElement.closest('details');const prefix=parent?.dataset.creatureDisclosure||'root';const base=prefix+'/'+label;const n=counts.get(base)||0;counts.set(base,n+1);const id=base+'#'+n;
+            if(seen.has(node))continue;seen.add(node);node.dataset.creatureDisclosure=id;if(prefs[id]===true)node.open=true;
+            node.addEventListener('toggle',()=>{if(!node.isConnected)return;prefs[id]=node.open;try{localStorage.setItem(key,JSON.stringify(prefs));}catch(_){}});
+        }};
+        scan();const observer=new MutationObserver(scan);observer.observe(host,{childList:true,subtree:true});return ()=>observer.disconnect();
+    }
+    function exportCreatureDiagnostic(item,slug,type){
+        const facts=bookmarkCreatureFacts(item.text),actions=bookmarkCreatureActions(item.text),payload={version:'28.6',source:{type,slug,title:item.title},text:item.text,facts,skills:bookmarkCreatureSkills(item.text),actions,defenses:bookmarkCreatureDefenses(item.text),legendary:bookmarkCreatureLegendary(item.text),spellDefaults:creatureSpellDefaults(item.text),spellLinks:item.creatureSpells||{},warnings:[...(!Object.keys(facts.stats).length?['No recognized ability scores']:[]),...(!actions.length?['No recognized actions']:[])]};
+        const blob=new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='1d20_creature_'+slug+'_debug.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    }
+    function creatureDamageAccent(type){
+        const colors={fire:'#e87945',cold:'#67b9dd',acid:'#83bd56',lightning:'#e1b84d',poison:'#80ad61',necrotic:'#9b78bb',radiant:'#d9c76d',psychic:'#c88bd7',force:'#a69be7',thunder:'#7c9ec7',piercing:'#b6a08b',slashing:'#c59286',bludgeoning:'#a9a9a9'};
+        return Object.entries(colors).find(([k])=>DAMAGE_TYPES[k]===type)?.[1]||'#888';
+    }
     function mountCreatureInstances(host,item,baseSlug,owner,facts,el,render){
         const key='tm_creature_instances_v1:'+resourceKey(owner)+':'+baseSlug;
         let data={rows:[],selected:'reference'};
         try{const raw=JSON.parse(localStorage.getItem(key)||'null');if(raw&&Array.isArray(raw.rows)){data.rows=raw.rows.filter(x=>x&&/^[a-z0-9-]{1,80}$/i.test(x.id)&&typeof x.name==='string').slice(0,50);data.selected=raw.selected;}}catch(_){}
-        const save=()=>{try{localStorage.setItem(key,JSON.stringify(data));}catch(_){alert('Не удалось сохранить экземпляры.');}};
+        const save=()=>{try{localStorage.setItem(key,JSON.stringify(data));}catch(_){alert('Не удалось сохранить экземпляры.');}refreshQuick();};
         const toolbar=el('div','tm-bookmark-resource');toolbar.style.cssText='display:flex;flex-wrap:wrap;gap:5px;align-items:center';
-        const picker=el('select'),body=el('div','tm-bookmark-item-rolls');
+        const picker=el('select'),body=el('div','tm-bookmark-item-rolls'),quick=el('div','tm-creature-quick');quick.style.cssText='display:flex;gap:5px;flex-wrap:wrap';let stopDisclosure=()=>{};
         picker.setAttribute('aria-label','Экземпляр существа');
         const button=(label,fn)=>{const b=el('button','tm-rb',label);b.type='button';b.onclick=fn;return b;};
         const selected=()=>data.rows.find(x=>x.id===data.selected);
         const add=button('+ Существо',()=>{if(data.rows.length>=50)return alert('Максимум 50 экземпляров одной закладки.');const name=prompt('Имя существа',item.title+' '+(data.rows.length+1));if(name===null||!name.trim())return;const max=Number.isInteger(facts.hp)&&facts.hp>0?facts.hp:null;const row={id:journalUUID(),name:name.trim().slice(0,100),max,hp:max,temp:0};data.rows.push(row);data.selected=row.id;save();refresh();});
         const rename=button('✎',()=>{const x=selected();if(!x)return;const name=prompt('Имя существа',x.name);if(name===null||!name.trim())return;x.name=name.trim().slice(0,100);save();refresh();});
         const remove=button('Удалить',()=>{const x=selected();if(!x||!confirm('Удалить экземпляр «'+x.name+'»? Записи журнала сохранятся.'))return;data.rows=data.rows.filter(r=>r.id!==x.id);data.selected='reference';save();refresh();});
-        toolbar.append(picker,add,rename,remove);host.append(toolbar,body);
+        toolbar.append(picker,add,rename,remove);host.append(toolbar,quick,body);
+        const refreshQuick=()=>{quick.replaceChildren();for(const x of data.rows){const b=button(x.name+' · '+(x.hp??'?')+'/'+(x.max??'?'),()=>{data.selected=x.id;save();refresh();});b.setAttribute('aria-pressed',String(data.selected===x.id));b.style.cssText='border-bottom:3px solid '+(x.max&&x.hp!==null?(x.hp/x.max<=.25?'#e05b61':x.hp/x.max<=.5?'#e3a348':'#40ad79'):'#888')+(data.selected===x.id?';outline:1px solid #a78bfa':'');quick.append(b);}};
         const refresh=()=>{
             if(data.selected!=='reference'&&!selected())data.selected='reference';
             picker.replaceChildren(new Option(item.title+' · справочник','reference'));
             for(const x of data.rows)picker.add(new Option(x.name,x.id));picker.value=data.selected;
-            const x=selected();rename.disabled=remove.disabled=!x;body.replaceChildren();
+            const x=selected();rename.disabled=remove.disabled=!x;stopDisclosure();body.replaceChildren();refreshQuick();
             if(x){mountCreatureInstanceHealth(body,x,el,save);mountCreatureConditions(body,x,el,save);}
-            render(body,x?{...item,title:x.name}:item,x?baseSlug+':instance:'+x.id:baseSlug);
+            const instanceSlug=x?baseSlug+':instance:'+x.id:baseSlug;render(body,x?{...item,title:x.name}:item,instanceSlug);stopDisclosure=creatureDisclosure(body,'tm_creature_disclosure_v1:'+resourceKey(owner)+':'+instanceSlug);
         };
         picker.onchange=()=>{data.selected=picker.value;save();refresh();};refresh();
     }
@@ -4611,7 +4630,7 @@
                 try{
                     let {info,rule}=spellSourceData(slug);info=await resolveSpellDescription(slug,info,null);({info,rule}=spellSourceData(slug));if(!det.isConnected)return;
                     const base=spellBase(info,rule,slug);if(base===null){status.textContent='Круг не определён';return;}
-                    loaded=true;summary.textContent='🔮 '+(info.name||slug);status.textContent=(contexts||[]).join('\n').slice(0,1800);
+                    loaded=true;summary.textContent='🔮 '+(info.name||slug);status.textContent=(contexts||[]).join('\n').slice(0,1800);const duration=el('small','',[info.castTime,info.range,info.duration,(info.conc||info.concentration)?'Концентрация':''].filter(Boolean).join(' · '));det.append(duration);
                     const pkey='spell:'+slug,sp=prefs[pkey]&&typeof prefs[pkey]==='object'?prefs[pkey]:{};prefs[pkey]=sp;
                     const level=el('select');for(let n=base;n<=(base===0?0:9);n++)level.add(new Option(n?n+' круг':'Заговор',String(n)));level.value=String(sp.level??base);if(!level.value)level.value=String(base);level.onchange=()=>{sp.level=Number(level.value);persist();};det.append(level);
                     const use=(contexts||[]).map(t=>t.match(/^\s*(\d{1,2})\s*\/\s*(?:day|добу|день|сутки)(?:\s+each)?\s*:/iu)).filter(Boolean);
@@ -4638,7 +4657,7 @@
     }
     function mountBookmarkCreature(entry,c,el){
         if(!bookmarkCreatureType(entry.bookmarkType)||entry.creatureMounted)return;entry.creatureMounted=true;
-        const panel=el('details','tm-bookmark-linked-spell'),summary=el('summary','','🐉 Характеристики и броски'),host=el('div','tm-bookmark-item-rolls');panel.append(summary,host);entry.card.append(panel);
+        const panel=el('details','tm-bookmark-linked-spell'),summary=el('summary','','🐉 Характеристики и броски'),host=el('div','tm-bookmark-item-rolls');panel.append(summary,host);entry.card.append(panel);const openKey='tm_creature_open_v1:'+resourceKey(c)+':'+entry.bookmarkSlug;try{panel.open=localStorage.getItem(openKey)==='true';}catch(_){}
         let loaded=false,busy=false;
         const load=async()=>{
             if(loaded||busy||!panel.open)return;busy=true;host.replaceChildren(el('small','','Загрузка существа…'));
@@ -4650,6 +4669,7 @@
                 const info=el('div','tm-bookmark-resource');info.style.cssText='display:flex;gap:8px;flex-wrap:wrap';
                 for(const [k,label] of [['ac','КД'],['hp','ХП'],['speed','Скорость']])if(facts[k]!==undefined)info.append(el('strong','',label+' '+facts[k]));
                 host.append(info);
+                const debug=el('button','tm-rb','Экспорт диагностики существа');debug.type='button';debug.onclick=()=>exportCreatureDiagnostic(item,entry.bookmarkSlug,entry.bookmarkType);host.append(debug);
                 mountCreatureInstances(host,item,entry.bookmarkSlug,c,facts,el,(host,item,instanceSlug)=>{
                 const mode=el('select');for(const [v,label] of [['normal','Обычный'],['adv','Преимущество'],['dis','Помеха']])mode.add(new Option(label,v));host.append(mode);
                 const roll=(label,bonus,kind)=>{const b=el('button','tm-rb',label+' · '+fmt(bonus));b.type='button';b.onclick=()=>{const old=journalContext,groupKey='bookmark-creature:'+instanceSlug;const formula=checkDice(mode.value,false)+fmt(bonus);journalContext={name:item.title+' · '+label,groupName:item.title,groupKey,phase:kind,record:true};try{pushRoll('&{template:default} {{name='+chatSpellText(item.title,120)+'}} {{Результат=[['+formula+']]}}'+spellChatField('Проверка',label)+spellChatField('Расчёт','Бонус существа '+fmt(bonus)),item.title+' · '+label,kind);}finally{journalContext=old;}};host.append(b);return b;};
@@ -4669,7 +4689,7 @@
                 const description=el('details','tm-bookmark-linked-spell');description.append(el('summary','','Полное описание'),el('p','',item.text));description.lastChild.style.whiteSpace='pre-wrap';host.append(description);
                 const send=el('button','tm-rb','Описание существа в чат');send.type='button';send.onclick=()=>sendReferenceDescription(item.title,item.text);host.append(send);});loaded=true;
             }catch(_){host.replaceChildren(el('small','','Не удалось загрузить существо. Проверьте справочник.'));const retry=el('button','tm-rb','Повторить');retry.type='button';retry.onclick=load;host.append(retry);}finally{busy=false;}
-        };panel.addEventListener('toggle',load);
+        };panel.addEventListener('toggle',()=>{try{localStorage.setItem(openKey,String(panel.open));}catch(_){}load();});if(panel.open)load();
     }
     function mountBookmarkItemActions(entry,c,el){
         if(entry.bookmarkType!=='items'||entry.itemLoaded||entry.itemLoading)return;entry.itemLoading=true;
