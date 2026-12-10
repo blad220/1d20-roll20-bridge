@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      28.7
-// @description  v28.7: resilient reference loading and item failure diagnostics
+// @version      28.8
+// @description  v28.8: standalone item HTML fragments and detailed response diagnostics
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -2544,7 +2544,7 @@
             const value=typeof data==='string'?data:data?.html??data?.content?.rendered??data?.content??data?.data?.html??data?.data?.content??data?.data?.content?.rendered??(data===null?body:'');
             const html=typeof value==='string'?value:typeof value?.rendered==='string'?value.rendered:'';
             if(!html.trim())throw Error('Ответ без HTML ('+(data&&typeof data==='object'?Object.keys(data).slice(0,8).join(', '):'пусто')+')');
-            return {html,title:typeof data?.title==='string'?data.title:data?.title?.rendered||data?.data?.title||''};
+            return {html,title:typeof data?.title==='string'?data.title:data?.title?.rendered||data?.data?.title||'',response:{status:r.status,url:r.url,contentType:r.headers.get('content-type'),keys:data&&typeof data==='object'?Object.keys(data):[],length:body.length}};
         }finally{const next=referenceQueue.shift();if(next)next();else referenceActive--;}
     }
     function referenceDescriptionRoot(doc){
@@ -2577,9 +2577,18 @@
             for(const path of paths){
                 try{
                     const data=await referenceRequest(path),doc=new DOMParser().parseFromString(data.html,'text/html');
-                    if(path.startsWith('/items/')&&!doc.querySelector('main.detail,article.detail,.detail'))throw Error('На странице не найден блок предмета');
-                    const text=bookmarkCreatureType(type)?creatureReferenceText(data.html):referenceText(data.html,type);
-                    if(!text)throw Error('HTML получен, описание не найдено');
+                    let text=bookmarkCreatureType(type)?creatureReferenceText(data.html):referenceText(data.html,type);
+                    // Accept standalone API fragments only, never arbitrary full-page text.
+                    if(!text&&type==='items'&&!path.startsWith('/items/')&&!/<(?:html|head|body|nav|form)\b/i.test(data.html)){
+                        const root=doc.body;root.querySelectorAll('script,style,svg,button,template').forEach(n=>n.remove());
+                        const paragraphs=[...root.querySelectorAll('p,li,table')];
+                        if(paragraphs.length&&root.textContent.trim().length>=30){
+                            root.querySelectorAll('p,li,tr,h2,h3,h4,br').forEach(n=>n.append(doc.createTextNode('\n')));
+                            text=root.textContent.trim().slice(0,14000);
+                        }
+                    }
+                    if(!text){const error=Error('HTML получен, описание не найдено');error.diagnostic={...data.response,title:typeof data.title==='string'?data.title.slice(0,200):'',html:data.html.slice(0,50000),truncated:data.html.length>50000};throw error;}
+                    if(path.startsWith('/items/')&&!doc.querySelector('main.detail,article.detail,.detail')&&!referenceDescriptionRoot(doc)){const error=Error('На странице не найден блок предмета');error.diagnostic={...data.response,html:data.html.slice(0,50000),truncated:data.html.length>50000};throw error;}
                     const item={text,title:String(data.title||doc.querySelector('main.detail h1,.detail h1,h1')?.textContent.trim()||slug),at:Date.now()};
                     // Optional enrichments must never make the base description unavailable.
                     if(bookmarkCreatureType(type)){item.creatureMeta=1;try{item.creatureSpells=creatureSpellLinks(data.html);}catch(e){console.warn('[1d20 bridge] creature metadata',key,e);}}
@@ -2593,14 +2602,14 @@
                         try{for(const n of description.querySelectorAll('a[href]')){const u=new URL(n.getAttribute('href'),location.origin),m=u.pathname.match(/^\/spells\/([a-z0-9-]+)\/?$/);if(u.origin!==location.origin||!m)continue;const block=n.closest('p,li,td')||n.parentElement;(item.spellContexts[m[1]]??=[]).push(String(block?.textContent||n.textContent||'').trim().slice(0,2000));item.spellLinks.push(m[1]);if(item.spellLinks.length>=50)break;}}catch(e){console.warn('[1d20 bridge] item spell links',key,e);}
                     }
                     referenceMemory.set(key,item);referenceRetry.delete(key);referenceErrors.delete(key);try{localStorage.setItem(storage,JSON.stringify(item));}catch(_){}return item;
-                }catch(e){attempts.push({path,error:String(e?.message||e).slice(0,240)});}
+                }catch(e){attempts.push({path,error:String(e?.message||e).slice(0,240),...(e.diagnostic?{response:e.diagnostic}:{})});}
             }
             const message=attempts.map(x=>x.error).join(' / ');referenceErrors.set(key,{message,attempts});referenceRetry.set(key,Date.now()+10000);console.warn('[1d20 bridge] reference failed',key,attempts);return stale;
         })();
         referencePending.set(key,job);try{return await job;}finally{referencePending.delete(key);}
     }
     function exportItemReferenceDiagnostic(slug){
-        const key='items:'+slug,report={version:'28.7',slug,error:referenceErrors.get(key)||null,at:new Date().toISOString()};
+        const key='items:'+slug,report={version:'28.8',slug,error:referenceErrors.get(key)||null,at:new Date().toISOString()};
         const blob=new Blob([JSON.stringify(report,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='1d20_item_'+slug+'_debug.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
     }
     function referenceHint(node,type,slug,fallback,extra=''){
