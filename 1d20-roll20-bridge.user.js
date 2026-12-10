@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      27.5
-// @description  v27.5: manual bookmark item charge tracking
+// @version      27.6
+// @description  v27.6: bookmark recharge rolls and manual usage limits
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -4285,6 +4285,38 @@
         const values=[...new Set([...String(text||'').matchAll(/(?:\bhas\s+|містить\s+|має\s+|имеет\s+|содержит\s+)(\d{1,3})\s+(?:заряд\p{L}*|charges?\b)/giu)].map(m=>Number(m[1])).filter(n=>n>=1&&n<=100))];
         return values.length===1?values[0]:null;
     }
+    function bookmarkRechargeRules(text){
+        const out=[];
+        for(const context of String(text||'').split(/[\n]+|(?<=[.!?;])\s+/)){
+            if(!/заряд|charges?/i.test(context)||!/віднов|восстан|regain|recover|replenish/i.test(context))continue;
+            const match=context.match(/(?:відновлює|відновлюються|восстанавливает|восстанавливаются|regains?|recovers?|replenishes?)\s+(\d{1,2}\s*[dDкКдД]\s*\d{1,3}(?:\s*\+\s*\d{1,3})?|\d{1,3})\s*(?:витрачен\p{L}*\s+|потрачен\p{L}*\s+|expended\s+)?(?:заряд\p{L}*|charges?\b)/iu);
+            if(!match)continue;
+            const formula=match[1].replace(/\s/g,'').replace(/[DкКдД]/g,'d');
+            if(safeRollFormula(formula)&&!out.some(x=>x.formula===formula&&x.context===context))out.push({formula,context});
+        }return out.slice(0,8);
+    }
+    function bookmarkUseRules(text){
+        const out=[];
+        for(const context of String(text||'').split(/[\n]+|(?<=[.!?;])\s+/)){
+            const m=context.match(/(?:\b(once|twice|\d{1,2}\s+times)\s+(?:per|each|a)\s+(day|dawn|short rest|long rest)\b|(?:\b1|один|один раз|одного разу|раз|\d{1,2})\s*(?:раз(?:и|ів|а|ов)?\s*)?(?:на|за)\s+(добу|день|сутки|світанок|рассвет|коротк\p{L}*\s+(?:відпочинок|отдых)|тривал\p{L}*\s+відпочинок|продолжительн\p{L}*\s+отдых))/iu);
+            if(!m)continue;
+            const count=/twice/i.test(m[1]||'')?2:Number((m[1]||m[0]).match(/\d+/)?.[0]||1);
+            if(count<1||count>100)continue;
+            if(!out.some(x=>x.context===context))out.push({max:count,context});
+        }return out.slice(0,8);
+    }
+    function mountBookmarkUseCounters(host,c,slug,item,el){
+        for(const rule of bookmarkUseRules(item.text)){
+            const key='tm_bookmark_uses_v1:'+resourceKey(c)+':'+slug+':'+encodeURIComponent(rule.context);
+            let used=null;try{const raw=localStorage.getItem(key);if(raw!==null&&/^\d+$/.test(raw)&&Number(raw)<=rule.max)used=Number(raw);}catch(_){}
+            const box=el('div','tm-bookmark-resource');box.style.cssText='display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:6px 0';
+            const label=el('small','','⏳ Использования'),value=el('strong'),reset=el('button','tm-rb','Восстановить'),spend=el('button','tm-rb','−'),undo=el('button','tm-rb','+');
+            const refresh=()=>{value.textContent=(used===null?'?':rule.max-used)+' / '+rule.max;spend.disabled=used===null||used>=rule.max;undo.disabled=used===null||used<=0;};
+            const set=n=>{used=n;try{localStorage.setItem(key,String(n));}catch(_){}refresh();};
+            for(const b of [reset,spend,undo])b.type='button';reset.onclick=()=>set(0);spend.onclick=()=>set(used+1);undo.onclick=()=>set(used-1);
+            addSheetHint(label,rule.context+'\nРучной учёт; восстановите после выполнения указанного условия.');box.append(label,spend,value,undo,reset);host.append(box);refresh();
+        }
+    }
     function mountBookmarkChargeCounter(host,c,slug,item,el){
         const max=bookmarkChargeLimit(item.text);if(max===null)return;
         const key='tm_bookmark_resource_v1:'+resourceKey(c)+':'+slug;
@@ -4296,6 +4328,21 @@
         const minus=button('−',()=>set((current??max)-1)),plus=button('+',()=>set((current??max)+1)),full=button('Полностью',()=>set(max)),edit=button('✎',()=>{const raw=prompt('Оставшиеся заряды (0–'+max+')',String(current??max));if(raw===null)return;if(!/^\d+$/.test(raw.trim())||Number(raw)>max)return alert('Укажите целое число от 0 до '+max);set(Number(raw));});
         const refresh=()=>{value.textContent=(current===null?'?':current)+' / '+max;minus.disabled=current===null||current===0;plus.disabled=current===null||current===max;};
         box.append(label,minus,value,plus,edit,full);addSheetHint(label,'Ручной счётчик для этой закладки и персонажа. Не связан с инвентарём. Броски не расходуют заряды автоматически и не блокируются при нуле.');host.append(box);refresh();
+        for(const [index,rule] of bookmarkRechargeRules(item.text).entries()){
+            const det=el('details','tm-bookmark-linked-spell'),summary=el('summary','','🔋 Восстановление · '+rule.formula);det.append(summary,el('small','',rule.context));
+            const input=el('input');input.type='number';input.min='0';input.max='10000';input.step='1';input.placeholder='Результат';input.setAttribute('aria-label','Количество восстановленных зарядов');
+            let pendingId='';const groupKey='bookmark-item:'+slug+':recharge:'+index;
+            const roll=button('Бросить '+rule.formula,()=>{let active=getState().activeChar;if(Array.isArray(active))active=active[0];if(!active||resourceKey(active)!==resourceKey(c))return;const before=new Set(journalRows(journalKey(active)).map(x=>x.id)),old=journalContext;
+                journalContext={name:item.title+' · Восстановление зарядов',groupName:item.title,groupKey,phase:'roll',record:true};
+                try{if(pushRoll('&{template:default} {{name='+safeRollText(item.title||slug)+'}} {{Восстановление=[['+rule.formula+']]}}'+spellChatField('Условие',rule.context),item.title||slug,'check')){
+                    const row=journalRows(journalKey(active)).filter(x=>!before.has(x.id)&&x.groupKey===groupKey).at(-1);if(row){pendingId=row.id;input.value='';det.tmRefreshTableResult();}
+                }}finally{journalContext=old;}
+            });
+            const apply=button('Применить',()=>{const n=Number(input.value);if(!input.value.trim()||!Number.isInteger(n)||n<0||n>10000)return alert('Укажите результат восстановления.');if(current===null)return alert('Сначала укажите оставшиеся заряды.');set(current+n);input.value='';pendingId='';});
+            input.oninput=()=>{pendingId='';};
+            det.tmRefreshTableResult=()=>{if(!pendingId)return;const raw=(GM_getValue('tm_journal_result:'+pendingId,{})||{})[0];if(raw==null||String(raw).trim()==='')return;const n=Number(raw);if(Number.isInteger(n)&&n>=0&&n<=10000){input.value=String(n);pendingId='';}};
+            det.append(roll,input,apply);host.append(det);
+        }
     }
     function mountBookmarkItemActions(entry,c,el){
         if(entry.bookmarkType!=='items'||entry.itemLoaded||entry.itemLoading)return;entry.itemLoading=true;
@@ -4306,6 +4353,7 @@
             entry.itemLoaded=true;const title=entry.card.querySelector('.tm-dashboard-card-head strong');if(title){title.textContent=item.title||title.textContent;addSheetHint(title,item.text);}const rows=bookmarkItemRolls(item.text);
             status.textContent=rows.length?'Броски из описания · выберите нужный':'Подтверждённых формул не найдено';
             mountBookmarkChargeCounter(host,c,slug,item,el);
+            mountBookmarkUseCounters(host,c,slug,item,el);
             const labels={damage:'🎲 Урон',heal:'❤️ Лечение',charges:'🔋 Заряды',dice:'🎲 Бросок',check:'🎯 Проверка',save:'🛡 Спасбросок'};
             for(const row of rows){
                 const stat=row.stat||SKILLS.find(a=>a[0]===row.skill)?.[2],skill=SKILLS.find(a=>a[0]===row.skill);
