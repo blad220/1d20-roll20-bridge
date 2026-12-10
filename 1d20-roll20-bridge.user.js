@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      27.2
-// @description  v27.2: item scaling previews and linked spell rolls
+// @version      27.3
+// @description  v27.3: item spell parameters, saved modes and random tables
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -2548,13 +2548,13 @@
         if(!['feats','glossary','items'].includes(type)||! /^[a-z0-9-]{1,120}$/.test(slug))return null;
         const key=type+':'+slug, storage='tm_reference_v1:'+key;
         if(referenceMemory.has(key))return referenceMemory.get(key);
-        try{const cached=JSON.parse(localStorage.getItem(storage)||'null');if(cached?.text&&(type!=='items'||cached.itemMeta===2)&&Date.now()-cached.at<7*86400000){referenceMemory.set(key,cached);return cached;}}catch(_){}
+        try{const cached=JSON.parse(localStorage.getItem(storage)||'null');if(cached?.text&&(type!=='items'||cached.itemMeta===3)&&Date.now()-cached.at<7*86400000){referenceMemory.set(key,cached);return cached;}}catch(_){}
         if(referencePending.has(key))return referencePending.get(key);
         if((referenceRetry.get(key)||0)>Date.now())return null;
         const job=(async()=>{try{
             const r=await fetch('/wp-json/dnd/v1/item-html/'+type+'/'+slug,{credentials:'same-origin'});
             if(!r.ok)throw Error('HTTP '+r.status);const data=await r.json();const text=referenceText(data.html||'',type);if(!text)throw Error('No description');
-            const item={text,title:String(data.title||slug),at:Date.now()};if(type==='items'){const doc=new DOMParser().parseFromString(data.html||'','text/html');const root=doc.querySelector('main.detail');item.itemMeta=2;const artNode=root?.querySelector('.detail-art');const rawArt=artNode?.querySelector('img[src]')?.getAttribute('src')||artNode?.getAttribute('src')||artNode?.getAttribute('style')?.match(/url\(\s*['"]?([^'"\)]+)['"]?\s*\)/i)?.[1];try{if(rawArt){const u=new URL(rawArt,location.origin);if(u.origin===location.origin&&u.protocol==='https:'&&!u.username&&!u.password)item.art=u.href;}}catch(_){}item.tags=[...root?.querySelectorAll('.tag-row .tag')||[]].map(n=>n.textContent.trim()).slice(0,20);const description=[...root?.querySelectorAll('section.block')||[]].find(n=>/^(Опис|Description)$/i.test(n.querySelector('.block-label')?.textContent.trim()||''))?.querySelector('.block-body')||root?.querySelector('.prose');item.spellLinks=[...description?.querySelectorAll('a[href]')||[]].flatMap(n=>{try{const u=new URL(n.getAttribute('href'),location.origin);const m=u.pathname.match(/^\/spells\/([a-z0-9-]+)\/?$/);return u.origin===location.origin&&m?[m[1]]:[];}catch(_){return [];}}).slice(0,50);}referenceMemory.set(key,item);
+            const item={text,title:String(data.title||slug),at:Date.now()};if(type==='items'){const doc=new DOMParser().parseFromString(data.html||'','text/html');const root=doc.querySelector('main.detail');item.itemMeta=3;const artNode=root?.querySelector('.detail-art');const rawArt=artNode?.querySelector('img[src]')?.getAttribute('src')||artNode?.getAttribute('src')||artNode?.getAttribute('style')?.match(/url\(\s*['"]?([^'"\)]+)['"]?\s*\)/i)?.[1];try{if(rawArt){const u=new URL(rawArt,location.origin);if(u.origin===location.origin&&u.protocol==='https:'&&!u.username&&!u.password)item.art=u.href;}}catch(_){}item.tags=[...root?.querySelectorAll('.tag-row .tag')||[]].map(n=>n.textContent.trim()).slice(0,20);const description=[...root?.querySelectorAll('section.block')||[]].find(n=>/^(Опис|Description)$/i.test(n.querySelector('.block-label')?.textContent.trim()||''))?.querySelector('.block-body')||root?.querySelector('.prose');item.tables=bookmarkItemTables(description);item.spellContexts={};item.spellLinks=[...description?.querySelectorAll('a[href]')||[]].flatMap(n=>{try{const u=new URL(n.getAttribute('href'),location.origin);const m=u.pathname.match(/^\/spells\/([a-z0-9-]+)\/?$/);if(u.origin!==location.origin||!m)return [];const block=n.closest('p,li,td')||n.parentElement;const context=String(block?.textContent||n.textContent||'').trim().slice(0,2000);(item.spellContexts[m[1]]??=[]).push(context);return [m[1]];}catch(_){return [];}}).slice(0,50);}referenceMemory.set(key,item);
             try{localStorage.setItem(storage,JSON.stringify(item));}catch(_){}return item;
         }catch(_){referenceRetry.set(key,Date.now()+60000);return null;}})();
         referencePending.set(key,job);try{return await job;}finally{referencePending.delete(key);}
@@ -4202,6 +4202,28 @@
         if(!Number.isInteger(count)||count<1||count>100)return '';
         return scale.n*count+'d'+scale.die;
     }
+    function bookmarkSpellParameters(contexts){
+        const text=(Array.isArray(contexts)?contexts:[]).join('\n'),unique=(re,min,max)=>{const vals=[...new Set([...text.matchAll(re)].map(m=>Number(m[1])).filter(n=>Number.isInteger(n)&&n>=min&&n<=max))];return vals.length===1?vals[0]:null;};
+        const dc=unique(/(?:\bDC|СЛ|КС|складност[іи])\s*[:=]?\s*(\d{1,2})(?!\d)/giu,1,40);
+        const attack=unique(/(?:бонус\s+(?:до\s+)?(?:кидка\s+)?(?:магічної\s+|заклинальної\s+|магической\s+)?атаки|spell attack bonus|attack bonus)\s*(?:становить|равен|of|is|[:=])?\s*\+?\s*(\d{1,2})(?!\d)/giu,0,30);
+        const level=unique(/(?:на\s+|як\s+|at\s+)([1-9])(?:-?(?:го|му|й|м|st|nd|rd|th))?\s*(?:рівн|уров|кол[аоі]|круг|level)/giu,1,9);
+        return {dc,attack,level};
+    }
+    function bookmarkItemTables(root){
+        const tables=[];for(const table of root?.querySelectorAll('table')||[]){
+            const trs=[...table.querySelectorAll('tr')];if(trs.length<2)continue;
+            const header=[...trs[0].querySelectorAll('th,td')].map(n=>n.textContent.trim());
+            const die=/^(?:1)?[dDкКдД](4|6|8|10|12|20|100)$/.exec((header[0]||'').replace(/\s/g,''));if(!die)continue;
+            const sides=Number(die[1]),rows=[];for(const tr of trs.slice(1)){const cells=[...tr.querySelectorAll('td,th')].map(n=>n.textContent.trim());const m=/^(\d{1,3})(?:\s*[-–—]\s*(\d{1,3}))?$/.exec(cells[0]||'');if(!m||cells.length<2)continue;const low=Number(m[1]),high=Number(m[2]||m[1]);if(low>=1&&high>=low&&high<=sides)rows.push({low,high,text:cells.slice(1).join(' · ').slice(0,1000)});}
+            if(rows.length&&Array.from({length:sides},(_,i)=>rows.filter(r=>r.low<=i+1&&r.high>=i+1).length).every(n=>n===1))tables.push({formula:'1d'+sides,rows,title:header.slice(1).join(' · ')||'Случайный эффект'});
+        }return tables.slice(0,12);
+    }
+    function mountBookmarkItemTable(host,item,slug,table,index,el){
+        const det=el('details','tm-bookmark-linked-spell'),summary=el('summary','','🎲 '+table.title+' · '+table.formula);det.append(summary);
+        const b=el('button','tm-rb','Бросить '+table.formula);b.type='button';b.onclick=()=>{const old=journalContext;journalContext={name:item.title+' · '+table.title,groupName:item.title,groupKey:'bookmark-item:'+slug+':table:'+index,phase:'roll',record:true};try{pushRoll('&{template:default} {{name='+safeRollText(item.title)+'}} {{Результат=[['+table.formula+']]}}'+spellChatField('Таблица',table.title),item.title+' · '+table.title,'check');}finally{journalContext=old;}};det.append(b);
+        for(const row of table.rows){const line=el('small','',(row.low===row.high?row.low:row.low+'–'+row.high)+' · '+row.text);line.style.display='block';det.append(line);}
+        const input=el('input');input.type='number';input.min='1';input.max=table.formula.slice(2);input.placeholder='Результат Roll20';input.setAttribute('aria-label','Результат броска таблицы');const result=el('small');input.oninput=()=>{const n=Number(input.value),row=table.rows.find(r=>Number.isInteger(n)&&r.low<=n&&r.high>=n);result.textContent=row?row.text:'';};const send=el('button','tm-rb','Отправить эффект в чат');send.type='button';send.onclick=()=>{if(result.textContent)sendReferenceDescription(item.title,result.textContent);};det.append(input,result,send);host.append(det);
+    }
     function mountBookmarkLinkedSpell(host,c,item,slug,el){
         const det=el('details','tm-bookmark-linked-spell'),summary=el('summary','','🔮 '+(spellInfo(slug).name||slug.replace(/-/g,' ')));det.append(summary);host.append(det);
         let loaded=false,busy=false;det.addEventListener('toggle',async()=>{if(!det.open||loaded||busy)return;busy=true;
@@ -4213,8 +4235,11 @@
                 const fields=el('div','tm-bookmark-item-rolls'),level=el('select'),dc=el('input'),atk=el('input'),mod=el('input');
                 for(let n=base;n<=(base===0?0:9);n++)level.add(new Option(n?n+' круг':'Заговор',String(n)));
                 for(const [input,placeholder] of [[dc,'Сл предмета'],[atk,'Бонус атаки'],[mod,'Мод. магии']]){input.type='number';input.step='1';input.placeholder=placeholder;input.setAttribute('aria-label',placeholder);}
-                const hint=el('small','','Круг и параметры задаёт игрок по описанию предмета. Ячейки и заряды не расходуются.');
-                const preview=el('small'),controls=el('div','tm-dashboard-controls');fields.append(level,dc,atk,mod,hint,preview,controls);det.append(fields);
+                const context=item.spellContexts?.[slug]||[],auto=bookmarkSpellParameters(context),prefKey='tm_bookmark_spell_v1:'+resourceKey(c)+':'+encodeURIComponent(item.title)+':'+slug;let saved={};try{saved=JSON.parse(localStorage.getItem(prefKey)||'{}')||{};}catch(_){}
+                level.value=String(saved.level??(auto.level!==null&&auto.level>=base?auto.level:base));if(!level.value)level.value=String(base);dc.value=saved.dc??auto.dc??'';atk.value=saved.atk??auto.attack??'';mod.value=saved.mod??'';
+                const hint=el('small','',[auto.dc!==null?'Из описания: Сл '+auto.dc:'',auto.attack!==null?'бонус атаки +'+auto.attack:'',auto.level!==null?'круг '+auto.level:'','Проверьте параметры и условия предмета. Расход вручную.'].filter(Boolean).join(' · '));
+                if(context.length)addSheetHint(hint,context.join('\n\n'));const reset=el('button','tm-rb','Сбросить параметры');reset.type='button';reset.onclick=()=>{level.value=String(auto.level!==null&&auto.level>=base?auto.level:base);if(!level.value)level.value=String(base);dc.value=auto.dc??'';atk.value=auto.attack??'';mod.value='';persist();refresh();};
+                const preview=el('small'),controls=el('div','tm-dashboard-controls');fields.append(level,dc,atk,mod,hint,reset,preview,controls);det.append(fields);
                 const numeric=n=>n.value.trim()!==''&&Number.isInteger(Number(n.value))&&Math.abs(Number(n.value))<=100?Number(n.value):null;
                 const model=()=>{const latest=getState().activeChar||c,stats=calcStats(latest),slot={baseLevel:base,castLevel:Number(level.value),label:Number(level.value)?level.value+' круг':'Заговор'},ability='int',mods={...stats.mods,int:numeric(mod)??0};const data=characterSpellData(latest,slug,info,rule,slot,ability,{...stats,mods});return {latest,stats,slot,mods,...data};};
                 const send=kind=>{const m=model(),name=info.name||slug,attack=numeric(atk),save=numeric(dc);let cmd='&{template:default} {{name='+safeRollText(item.title+' · '+name)+'}}'+spellChatField('Уровень',m.slot.label);
@@ -4225,7 +4250,7 @@
                     const old=journalContext;journalContext={name:name+' · '+kind,groupName:item.title+' · '+name,groupKey:'bookmark-item-spell:'+item.title+':'+slug+':'+m.slot.label,phase:kind,record:true,activation:info.castTime||'',duration:journalDuration(info.duration),concentration:!!info.conc||!!info.concentration};try{pushRoll(cmd,name,'spell');}finally{journalContext=old;}
                 };
                 const refresh=()=>{const m=model(),label=spellDamageButtonFormula(m.fields,m.projectile);preview.textContent=[label,upcastStatus(m.latest,info,rule,slug,base,m.slot.castLevel)==='unknown'?'Усиление не подтверждено':''].filter(Boolean).join(' · ');controls.replaceChildren();for(const [kind,label,show] of [['attack','🎯 Попадание',m.preview.hasAtk||m.projectile?.attack],['damage','🎲 '+(label||'Урон / лечение'),!!(m.fields||m.projectile)],['apply','Применить',true]])if(show){const b=el('button','tm-rb',label);b.type='button';b.onclick=()=>send(kind);controls.append(b);}};
-                for(const n of [level,dc,atk,mod])n.oninput=refresh;refresh();
+                const persist=()=>{try{localStorage.setItem(prefKey,JSON.stringify({level:level.value,dc:dc.value,atk:atk.value,mod:mod.value}));}catch(_){}};for(const n of [level,dc,atk,mod])n.oninput=()=>{persist();refresh();};refresh();
             }catch(_){status.textContent='Не удалось загрузить заклинание';}finally{busy=false;}
         });
     }
@@ -4240,7 +4265,7 @@
             const labels={damage:'🎲 Урон',heal:'❤️ Лечение',charges:'🔋 Заряды',dice:'🎲 Бросок',check:'🎯 Проверка',save:'🛡 Спасбросок'};
             for(const row of rows){
                 const stat=row.stat||SKILLS.find(a=>a[0]===row.skill)?.[2],skill=SKILLS.find(a=>a[0]===row.skill);
-                const b=el('button','tm-rb');let charges=1;const updateLabel=()=>{const f=bookmarkItemFormula(row,calcStats(getState().activeChar||c),charges),avg=f?spellFormulaAverage(f):null;b.textContent=labels[row.kind]+' · '+(f||skill?.[1]||STATS[stat]||'')+(row.dc!=null?' · Сл '+row.dc:'')+(avg!==null?' · ≈ '+Number(avg.toFixed(1)):'')+(row.manual&&!row.scale?' ✎':'');};if(row.scale?.kind==='charges'){const label=el('label','','Количество зарядов '),n=el('input');n.type='number';n.min='1';n.max='100';n.step='1';n.value='1';n.oninput=()=>{charges=Number(n.value);updateLabel();};label.append(n);host.append(label);}updateLabel();
+                const b=el('button','tm-rb');const chargeKey='tm_bookmark_charges_v1:'+resourceKey(c)+':'+slug+':'+rows.indexOf(row);let charges=1;try{const stored=Number(localStorage.getItem(chargeKey));if(Number.isInteger(stored)&&stored>=1&&stored<=100)charges=stored;}catch(_){}const updateLabel=()=>{const f=bookmarkItemFormula(row,calcStats(getState().activeChar||c),charges),avg=f?spellFormulaAverage(f):null;b.textContent=labels[row.kind]+' · '+(f||skill?.[1]||STATS[stat]||'')+(row.dc!=null?' · Сл '+row.dc:'')+(avg!==null?' · ≈ '+Number(avg.toFixed(1)):'')+(row.manual&&!row.scale?' ✎':'');};if(row.scale?.kind==='charges'){const label=el('label','','Количество зарядов '),n=el('input');n.type='number';n.min='1';n.max='100';n.step='1';n.value=String(charges);n.oninput=()=>{charges=Number(n.value);if(Number.isInteger(charges)&&charges>=1&&charges<=100)try{localStorage.setItem(chargeKey,String(charges));}catch(_){}updateLabel();};label.append(n);host.append(label);}updateLabel();
                 b.type='button';addSheetHint(b,row.context+(row.manual?'\nФормула зависит от условий: подтвердите итог перед броском.':''));
                 b.onclick=()=>{
                     const latest=getState().activeChar||c;let formula=bookmarkItemFormula(row,calcStats(latest),charges),detail=row.context;if(row.scale&&!formula)return alert('Проверьте количество зарядов или уровень.');
@@ -4251,6 +4276,7 @@
                 };host.append(b);
             }
             if(item.spellLinks?.length)for(const spell of [...new Set(item.spellLinks)])mountBookmarkLinkedSpell(host,c,item,spell,el);
+            for(const [i,table] of (item.tables||[]).entries())mountBookmarkItemTable(host,item,slug,table,i,el);
         }).catch(()=>{status.textContent='Ошибка разбора описания';}).finally(()=>{entry.itemLoading=false;});
     }
     function mountNativeBookmarkLibrary(root,c,entries,el){
