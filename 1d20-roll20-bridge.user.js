@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      28.8
-// @description  v28.8: standalone item HTML fragments and detailed response diagnostics
+// @version      28.9
+// @description  v28.9: support actual dd entity markup and structured item charges
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -2548,15 +2548,21 @@
         }finally{const next=referenceQueue.shift();if(next)next();else referenceActive--;}
     }
     function referenceDescriptionRoot(doc){
-        const blocks=[...doc.querySelectorAll('section.block')],section=blocks.find(n=>/^(Опис|Описание|Description)$/i.test(n.querySelector('.block-label')?.textContent.trim()||''));
-        return section?.querySelector('.block-body')||section||doc.querySelector('main.detail .prose, .detail .prose, .item-description, .entry-content .prose, main .block-body, .detail .block-body, .prose');
+        const scope=doc.querySelector('article.dd-page[data-entity-type]')||doc;
+        const blocks=[...scope.querySelectorAll('section.block, details.dd-sec, section.dd-sec')],section=blocks.find(n=>/^(Опис|Описание|Description)$/i.test(n.querySelector('.block-label,.dd-sec__head')?.textContent.trim()||''));
+        return section?.querySelector('.dd-prose,.block-body')||section||scope.querySelector('.dd-prose, main.detail .prose, .detail .prose, .item-description, .entry-content .prose, main .block-body, .detail .block-body, .prose');
+    }
+    function referenceDetailPairs(doc){
+        const scope=doc.querySelector('article.dd-page[data-entity-type]')||doc;
+        const pairs=[...scope.querySelectorAll('.def-cell,.stats .stat,.dd-stats .dd-stat,.dd-def > div')].map(n=>[n.querySelector('.k,.stat-label,.dd-stat__label,dt')?.textContent.trim(),n.querySelector('.v,.stat-value,.dd-stat__value,dd')?.textContent.trim()]).filter(([k,v])=>k&&v);
+        return Object.fromEntries(pairs);
     }
     function referenceErrorText(type,slug){return referenceErrors.get(type+':'+slug)?.message||'Причина пока неизвестна';}
     function referenceText(html,type){
         const doc=new DOMParser().parseFromString(html,'text/html');
         const root=referenceDescriptionRoot(doc)||(type==='items'?doc.querySelector('main.detail,article.detail,.detail'):null);
         if(!root&&type!=='items')return '';
-        const details=type==='items'?[...doc.querySelectorAll('.def-cell,.stats .stat')].map(n=>{const k=n.querySelector('.k,.stat-label')?.textContent.trim();const v=n.querySelector('.v,.stat-value')?.textContent.trim();return k&&v?k+': '+v:'';}).filter(Boolean).join('\n'):'';
+        const details=type==='items'?Object.entries(referenceDetailPairs(doc)).map(([k,v])=>k+': '+v).join('\n'):'';
         if(!root)return details.slice(0,14000);
         root.querySelectorAll('script,style,button,svg').forEach(n=>n.remove());
         root.querySelectorAll('p,h2,h3,h4,li,br').forEach(n=>n.append(doc.createTextNode('\n')));
@@ -2567,7 +2573,7 @@
         const key=type+':'+slug,storage='tm_reference_v1:'+key;let stale=null;
         if(referencePending.has(key))return referencePending.get(key);
         if(!force&&referenceMemory.has(key))return referenceMemory.get(key);
-        try{const cached=JSON.parse(localStorage.getItem(storage)||'null');if(cached?.text){stale=cached;if(!force&&(type!=='items'||cached.itemMeta===4)&&(!bookmarkCreatureType(type)||cached.creatureMeta===1)&&Date.now()-cached.at<7*86400000){referenceMemory.set(key,cached);return cached;}}}catch(_){}
+        try{const cached=JSON.parse(localStorage.getItem(storage)||'null');if(cached?.text){stale=cached;if(!force&&(type!=='items'||cached.itemMeta===5)&&(!bookmarkCreatureType(type)||cached.creatureMeta===1)&&Date.now()-cached.at<7*86400000){referenceMemory.set(key,cached);return cached;}}}catch(_){}
         if(!force&&(referenceRetry.get(key)||0)>Date.now())return stale;
         const job=(async()=>{
             const paths=['/wp-json/dnd/v1/item-html/'+type+'/'+slug];
@@ -2593,10 +2599,10 @@
                     // Optional enrichments must never make the base description unavailable.
                     if(bookmarkCreatureType(type)){item.creatureMeta=1;try{item.creatureSpells=creatureSpellLinks(data.html);}catch(e){console.warn('[1d20 bridge] creature metadata',key,e);}}
                     if(type==='items'){
-                        item.itemMeta=4;item.tables=[];item.spellLinks=[];item.spellContexts={};
-                        const root=doc.querySelector('main.detail,article.detail,.detail')||doc.body;
-                        try{const artNode=root.querySelector('.detail-art');const rawArt=artNode?.querySelector('img[src]')?.getAttribute('src')||artNode?.getAttribute('src')||artNode?.getAttribute('style')?.match(/url\(\s*['"]?([^'")]+)['"]?\s*\)/i)?.[1];if(rawArt){const u=new URL(rawArt,location.origin);if(u.origin===location.origin&&u.protocol==='https:'&&!u.username&&!u.password)item.art=u.href;}}catch(_){}
-                        try{item.tags=[...root.querySelectorAll('.tag-row .tag')].map(n=>n.textContent.trim()).slice(0,20);}catch(_){}
+                        item.itemMeta=5;item.details=referenceDetailPairs(doc);item.tables=[];item.spellLinks=[];item.spellContexts={};
+                        const root=doc.querySelector('article.dd-page[data-entity-type="items"],main.detail,article.detail,.detail')||doc.body;
+                        try{const artNode=root.querySelector('.detail-art,.dd-art')||doc.querySelector('.dd-art--hero');const rawArt=artNode?.querySelector('img[src]')?.getAttribute('src')||artNode?.getAttribute('src')||artNode?.getAttribute('style')?.match(/url\(\s*['"]?([^'")]+)['"]?\s*\)/i)?.[1];if(rawArt){const u=new URL(rawArt,location.origin);if(u.origin===location.origin&&u.protocol==='https:'&&!u.username&&!u.password)item.art=u.href;}}catch(_){}
+                        try{item.tags=[...root.querySelectorAll('.tag-row .tag,.dd-hero__tags .dd-tag')].map(n=>n.textContent.trim()).slice(0,20);}catch(_){}
                         const description=referenceDescriptionRoot(doc)||root;
                         try{item.tables=bookmarkItemTables(description);}catch(e){console.warn('[1d20 bridge] item tables',key,e);}
                         try{for(const n of description.querySelectorAll('a[href]')){const u=new URL(n.getAttribute('href'),location.origin),m=u.pathname.match(/^\/spells\/([a-z0-9-]+)\/?$/);if(u.origin!==location.origin||!m)continue;const block=n.closest('p,li,td')||n.parentElement;(item.spellContexts[m[1]]??=[]).push(String(block?.textContent||n.textContent||'').trim().slice(0,2000));item.spellLinks.push(m[1]);if(item.spellLinks.length>=50)break;}}catch(e){console.warn('[1d20 bridge] item spell links',key,e);}
@@ -2609,7 +2615,7 @@
         referencePending.set(key,job);try{return await job;}finally{referencePending.delete(key);}
     }
     function exportItemReferenceDiagnostic(slug){
-        const key='items:'+slug,report={version:'28.8',slug,error:referenceErrors.get(key)||null,at:new Date().toISOString()};
+        const key='items:'+slug,report={version:'28.9',slug,error:referenceErrors.get(key)||null,at:new Date().toISOString()};
         const blob=new Blob([JSON.stringify(report,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='1d20_item_'+slug+'_debug.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
     }
     function referenceHint(node,type,slug,fallback,extra=''){
@@ -4371,7 +4377,7 @@
         }
     }
     function mountBookmarkChargeCounter(host,c,slug,item,el){
-        const max=bookmarkChargeLimit(item.text);if(max===null)return;
+        const rawCharge=String(item.details?.['Заряди']??item.details?.['Charges']??item.details?.['Заряды']??'').trim();const explicit=/^\d{1,3}$/.test(rawCharge)&&Number(rawCharge)>=1&&Number(rawCharge)<=100?Number(rawCharge):null;const max=explicit??bookmarkChargeLimit(item.text);if(max===null)return;
         const key='tm_bookmark_resource_v1:'+resourceKey(c)+':'+slug;
         let current=null;try{const raw=localStorage.getItem(key);if(raw!==null&&/^\d+$/.test(raw)){const n=Number(raw);if(n<=max)current=n;}}catch(_){}
         const box=el('div','tm-bookmark-resource');box.style.cssText='display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 0';
@@ -4380,7 +4386,7 @@
         const button=(name,fn)=>{const b=el('button','tm-rb',name);b.type='button';b.onclick=fn;return b;};
         const minus=button('−',()=>set((current??max)-1)),plus=button('+',()=>set((current??max)+1)),full=button('Полностью',()=>set(max)),edit=button('✎',()=>{const raw=prompt('Оставшиеся заряды (0–'+max+')',String(current??max));if(raw===null)return;if(!/^\d+$/.test(raw.trim())||Number(raw)>max)return alert('Укажите целое число от 0 до '+max);set(Number(raw));});
         const refresh=()=>{value.textContent=(current===null?'?':current)+' / '+max;minus.disabled=current===null||current===0;plus.disabled=current===null||current===max;};
-        box.append(label,minus,value,plus,edit,full);addSheetHint(label,'Ручной счётчик для этой закладки и персонажа. Не связан с инвентарём. Броски не расходуют заряды автоматически и не блокируются при нуле.');host.append(box);refresh();
+        box.append(label,minus,value,plus,edit,full);addSheetHint(label,'Ручной счётчик для этой закладки и персонажа. Не связан с инвентарём. Броски не расходуют заряды автоматически и не блокируются при нуле.');host.append(box);refresh();const recharge=item.details?.['Відновлення']||item.details?.['Recharge']||item.details?.['Восстановление'];if(recharge)host.append(el('small','','Восстановление: '+recharge));
         for(const [index,rule] of bookmarkRechargeRules(item.text).entries()){
             const det=el('details','tm-bookmark-linked-spell'),summary=el('summary','','🔋 Восстановление · '+rule.formula);det.append(summary,el('small','',rule.context));
             const input=el('input');input.type='number';input.min='0';input.max='10000';input.step='1';input.placeholder='Результат';input.setAttribute('aria-label','Количество восстановленных зарядов');
