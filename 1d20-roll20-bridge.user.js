@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      29.0
-// @description  v29.0: journal round navigation and edition-aware Alert initiative
+// @version      29.1
+// @description  v29.1: native builder HP and fixed racial/subclass spells
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -1508,9 +1508,37 @@
         }
         return {max,estimated};
     }
+    // Builder summary is an authoritative calculated maximum, not current combat HP.
+    function nativeBuilderMax(c){
+        if(!c?.id||!c.charName)return null;
+        const key='tm_native_hp_v1:'+resourceKey(c);
+        const {play, ...build}=c;
+        const fingerprint=JSON.stringify(build);
+        const ctx=renderCalculationContext?.character===c?renderCalculationContext:null;
+        if(ctx?.values.has('nativeBuilderMax'))return ctx.values.get('nativeBuilderMax');
+        let value=null;
+        try{
+            if(location.pathname.includes('/character-builder')){
+                const lines=(document.body?.innerText||'').split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+                for(let i=0;i<lines.length;i++){
+                    if(lines[i]!=='Аркуш героя'||lines[i+1]!==c.charName)continue;
+                    const end=lines.indexOf('Характеристики й рятівні кидки',i+2);
+                    if(end<0||end-i>30)continue;
+                    const section=lines.slice(i+2,end);
+                    if(!section.includes('Рівень '+(c.charLevel||c.level)))continue;
+                    const at=section.findIndex(x=>/^ХІТИ$/i.test(x));
+                    if(at>0)value=nativeHealthInt(section[at-1],1,9999,null);
+                    if(value!==null){localStorage.setItem(key,JSON.stringify({fingerprint,value}));break;}
+                }
+            }
+            if(value===null){const saved=JSON.parse(localStorage.getItem(key)||'null');if(saved?.fingerprint===fingerprint)value=nativeHealthInt(saved.value,1,9999,null);}
+        }catch(_){}
+        if(ctx)ctx.values.set('nativeBuilderMax',value);
+        return value;
+    }
     function readHealth(c) {
         try {let x=null;try{x=JSON.parse(localStorage.getItem(healthKey(c))||'null');}catch(e){console.warn('[1d20 bridge] Invalid local HP record',e);}
-            const native=c.play||{},explicitMax=nativeHealthInt(native.hpMax,1,9999,nativeHealthInt(c.hpMax,1,9999,null));
+            const native=c.play||{},explicitMax=nativeHealthInt(native.hpMax,1,9999,nativeHealthInt(c.hpMax,1,9999,nativeBuilderMax(c)));
             const inferred=explicitMax!==null?{max:explicitMax,estimated:false}:estimateHealthMax(c);
             const autoMax=x?.autoMax===true||(!x)||(x?.autoMax===undefined&&x?.estimated===true);
             const baseMax=autoMax&&inferred?inferred.max:nativeHealthInt(x?.baseMax,1,9999,nativeHealthInt(x?.max,1,9999,inferred?.max||0));if(!baseMax)return null;
@@ -5002,11 +5030,32 @@
             if (!mc || typeof mc !== 'object') return [];
             return [...asArray(mc.spells), ...asArray(mc.cantrips), ...asArray(mc.preparedSpells), ...asArray(mc.classSpells)];
         });
+        // Fixed racial and subclass spells are not always serialized in the selected spell arrays.
+        const grantedSpells=[];
+        const appendGrant=(slug,ability,sourceClass)=>{
+            if(Object.hasOwn(SPELL_CATALOG,slug))grantedSpells.push({slug,ability,sourceClass});
+        };
+        if(activeChar.raceSlug==='elf-xphb'&&activeChar.raceLineage==='high-elf'){
+            if(lvl>=3)appendGrant('detect-magic-xphb',activeChar.raceSpellAb);
+            if(lvl>=5)appendGrant('misty-step-xphb',activeChar.raceSpellAb);
+        }
+        for(const grant of asArray(activeChar.featGrantsSnap)){
+            const source=classes.find(cl=>grant.id==='sub:'+cl.slug||grant.id==='sub:'+cl.key+'-xphb'||grant.id==='sub:'+cl.key+'-phb');
+            if(!grant.sub||!source)continue;
+            for(const fixed of asArray(grant.fixed)){
+                const required=Number(fixed.lvl);
+                if(!Number.isInteger(required)||required<1||required>source.lvl)continue;
+                const base=String(fixed.key||'').toLowerCase().trim().replace(/[’']/g,'').replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
+                const preferred=base+(rules2024(activeChar)?'-xphb':'-phb');
+                const slug=Object.hasOwn(SPELL_CATALOG,preferred)?preferred:fixed.slug;
+                if(slug)appendGrant(slug,CLASS_META[source.key]?.sc,source.key);
+            }
+        }
         const rawCharSpells = [
             ...asArray(activeChar.spells), ...asArray(activeChar.cantrips), ...asArray(activeChar.preparedSpells),
             ...asArray(activeChar.classSpells), ...asArray(activeChar.mcSpells),
             ...asArray(activeChar.raceFeatSpells), ...asArray(activeChar.bgFeatSpells), ...asArray(activeChar.featSpellBlock),
-            ...mcSpells
+            ...mcSpells, ...grantedSpells
         ];
         // Убираем дубликаты заклинаний по слагу
         const seenSlugs = new Set();
