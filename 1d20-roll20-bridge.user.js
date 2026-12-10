@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      28.1
-// @description  v28.1: creature actions and independent attack and damage rolls
+// @version      28.2
+// @description  v28.2: creature skills, saves, critical damage and manual recharge
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -4436,7 +4436,42 @@
             return {...row,attack:attack?Number(attack[1]):null,damage,range,saves};
         });
     }
-    function mountBookmarkCreatureActions(host,item,slug,mode,el){
+    function bookmarkCreatureSkills(text){
+        const line=String(text||'').replace(/[−–]/g,'-').match(/^(?:Skills|Навички|Навыки)\s*:?\s*([^\n]+)/imu)?.[1]||'';
+        const aliases=['Акробатика','Догляд за тваринами|Поводження з тваринами','Магія|Аркана','Атлетика','Обман','Історія','Проникливість|Прозорливість','Залякування','Розслідування|Аналіз','Медицина','Природа','Сприйняття|Уважність','Виступ','Переконання','Релігія','Спритність рук','Прихованість|Скритність','Виживання'];
+        const out={};SKILLS.forEach(([key,label],i)=>{const safe=label.replace(/[.*+?^$\x7b\x7d()|[\]\\]/g,'\\$&');const m=line.match(new RegExp('(?:^|[,;]\\s*|\\s)(?:'+key+'|'+safe+'|'+aliases[i]+')\\s*([+-]\\d{1,2})(?!\\d)','iu'));if(m)out[key]=Number(m[1]);});return out;
+    }
+    function bookmarkCreatureCritical(formula){
+        if(!/^\d{1,3}d\d{1,3}(?:[+-]\d{1,3})?$/.test(formula))return null;
+        const f=formula.replace(/(\d+)d(\d+)/g,(_,n,d)=>Number(n)*2+'d'+d);return safeRollFormula(f)||null;
+    }
+    function bookmarkCreatureRecharge(name){
+        const m=String(name||'').match(/(?:Recharge|Перезарядка|Перезарядження|Перезаряд|Відновлення)\s*[: ]*\s*([1-6])(?:\s*[-–—]\s*([1-6]))?/iu);
+        if(!m)return null;const low=Number(m[1]),high=Number(m[2]||m[1]);return low<=high?{low,high}:null;
+    }
+    function mountCreatureRecharge(card,row,item,slug,owner,el){
+        const rule=bookmarkCreatureRecharge(row.name);if(!rule)return;
+        const key='tm_creature_recharge_v1:'+resourceKey(owner)+':'+slug+':'+encodeURIComponent(row.section+':'+row.name);
+        let state='unknown';try{const saved=localStorage.getItem(key);if(['ready','spent'].includes(saved))state=saved;}catch(_){}
+        const box=el('details','tm-bookmark-linked-spell'),summary=el('summary'),status=el('select');
+        for(const [v,t] of [['unknown','Не указано'],['ready','Готова'],['spent','Потрачена']])status.add(new Option(t,v));
+        const refresh=()=>{status.value=state;summary.textContent='↻ Перезарядка '+rule.low+(rule.high!==rule.low?'–'+rule.high:'')+' · '+(state==='ready'?'готова':state==='spent'?'потрачена':'?');};
+        const set=v=>{state=v;try{localStorage.setItem(key,v);}catch(_){}refresh();};status.onchange=()=>set(status.value);
+        let pending='';const input=el('input');input.type='number';input.min='1';input.max='6';input.step='1';input.placeholder='Результат d6';input.oninput=()=>{pending='';};
+        const roll=el('button','tm-rb','🎲 Перезарядка · 1d6');roll.type='button';roll.onclick=()=>{let active=getState().activeChar;if(Array.isArray(active))active=active[0];if(!active||resourceKey(active)!==resourceKey(owner))return;const old=journalContext,before=new Set(journalRows(journalKey(active)).map(x=>x.id)),groupKey='bookmark-creature:'+slug+':recharge:'+row.name; journalContext={name:item.title+' · '+row.name+' · Перезарядка',groupName:item.title,groupKey,phase:'roll',record:true};try{if(pushRoll('&{template:default} {{name='+chatSpellText(item.title+' · '+row.name,150)+'}} {{Результат=[[1d6]]}}'+spellChatField('Перезарядка',rule.low+'–'+rule.high),row.name,'check')){const entry=journalRows(journalKey(active)).filter(x=>!before.has(x.id)&&x.groupKey===groupKey).at(-1);if(entry){pending=entry.id;input.value='';box.tmRefreshTableResult();}}}finally{journalContext=old;}};
+        box.tmRefreshTableResult=()=>{if(!pending)return;const raw=(GM_getValue('tm_journal_result:'+pending,{})||{})[0];if(raw==null||String(raw).trim()==='')return;const n=Number(raw);if(Number.isInteger(n)&&n>=1&&n<=6){input.value=String(n);pending='';}};
+        const apply=el('button','tm-rb','Применить результат');apply.type='button';apply.onclick=()=>{const n=Number(input.value);if(!Number.isInteger(n)||n<1||n>6)return alert('Укажите результат d6.');if(n>=rule.low&&n<=rule.high)set('ready');input.value='';pending='';};
+        box.append(summary,status,roll,input,apply);card.append(box);refresh();
+    }
+    function mountCreatureUses(card,row,slug,owner,el){
+        const m=row.name.match(/\b(\d{1,2})\s*\/\s*(?:day|short rest|long rest|день|добу|сутки|відпочинок|отдых)/iu);if(!m||Number(m[1])<1)return;
+        const max=Number(m[1]),key='tm_creature_uses_v1:'+resourceKey(owner)+':'+slug+':'+encodeURIComponent(row.section+':'+row.name);let n=null;
+        try{const raw=localStorage.getItem(key);if(raw!==null&&/^\d+$/.test(raw)&&Number(raw)<=max)n=Number(raw);}catch(_){}
+        const box=el('div','tm-bookmark-resource'),value=el('strong'),minus=el('button','tm-rb','−'),plus=el('button','tm-rb','+'),reset=el('button','tm-rb','Восстановить');
+        const refresh=()=>{value.textContent=(n===null?'?':n)+' / '+max;minus.disabled=n===null||n===0;plus.disabled=n===null||n===max;};
+        const set=v=>{n=v;try{localStorage.setItem(key,String(v));}catch(_){}refresh();};for(const b of [minus,plus,reset])b.type='button';minus.onclick=()=>set(n-1);plus.onclick=()=>set(n+1);reset.onclick=()=>set(max);box.append(el('small','','Использования'),minus,value,plus,reset);card.append(box);refresh();
+    }
+    function mountBookmarkCreatureActions(host,item,slug,mode,el,owner){
         const rows=bookmarkCreatureActions(item.text);if(!rows.length){host.append(el('small','','Разделы действий не распознаны; используйте полное описание.'));return;}
         const sections={traits:'Особенности',action:'Действия',bonus:'Бонусные действия',reaction:'Реакции',legendary:'Легендарные действия'};
         for(const [kind,label] of Object.entries(sections)){
@@ -4448,7 +4483,8 @@
                 const send=(phase,fields)=>{const old=journalContext;const name=item.title+' · '+row.name; journalContext={name,groupName:name,groupKey:'bookmark-creature:'+slug+':'+kind+':'+index,phase,record:true,activation:''};try{return pushRoll('&{template:default} {{name='+chatSpellText(name,150)+'}}'+fields,name,phase==='hit'?'attack':phase==='damage'?'damage':phase==='save'?'save':'feature');}finally{journalContext=old;}};
                 const button=(label,fn,hint)=>{const b=el('button','tm-rb',label);b.type='button';b.onclick=fn;if(hint)addSheetHint(b,hint);card.append(b);};
                 if(row.attack!==null)button('🎯 Попадание · '+fmt(row.attack),()=>send('hit',' {{Попадание=[['+checkDice(mode.value,false)+fmt(row.attack)+']]}}'+spellChatField('Расчёт','Бонус атаки существа '+fmt(row.attack))+spellChatField('Дистанция',row.range)),row.text);
-                for(const d of row.damage){const avg=spellFormulaAverage(d.formula);button('🎲 Урон · '+d.formula+(avg===null?'':' · ≈ '+Number(avg.toFixed(1))),()=>send('damage',' {{Урон=[['+d.formula+']]}}'+spellChatField('Тип урона',d.type)+spellChatField('Условие',d.context)),row.text);}
+                for(const d of row.damage){const avg=spellFormulaAverage(d.formula);button('🎲 Урон · '+d.formula+(avg===null?'':' · ≈ '+Number(avg.toFixed(1))),()=>send('damage',' {{Урон=[['+d.formula+']]}}'+spellChatField('Тип урона',d.type)+spellChatField('Условие',d.context)),row.text);const crit=row.attack!==null&&bookmarkCreatureCritical(d.formula);if(crit)button('💥 Крит · '+crit,()=>send('damage',' {{Урон=[['+crit+']]}}'+spellChatField('Тип урона',d.type)+spellChatField('Крит','Да')), 'Удваиваются только кости; применяйте вручную, если этот компонент относится к критическому попаданию.');}
+                mountCreatureRecharge(card,row,item,slug,owner,el);mountCreatureUses(card,row,slug,owner,el);
                 for(const save of row.saves)button('🛡 '+STATS[save.stat]+' · Сл '+save.dc,()=>send('save',spellChatField('Спасбросок цели',STATS[save.stat]+' · Сл '+save.dc)+spellChatField('Условие',save.context,800)),save.context);
                 const det=el('details','tm-bookmark-linked-spell');det.append(el('summary','','Описание'),el('p','',row.text));card.append(det);
                 button('Описание в чат',()=>sendReferenceDescription(item.title+' · '+row.name,row.text));group.append(card);
@@ -4474,9 +4510,13 @@
                 if(facts.initiative!==undefined)roll('Инициатива',facts.initiative,'check');
                 else if(stats.dex)roll('Инициатива (Ловкость, уточните бонус)',stats.dex.mod,'check');
                 for(const [k,v] of Object.entries(stats)){roll(STATS[k]+' ('+v.score+')',v.mod,'check');}
-                for(const [k,v] of Object.entries(saves))roll('Спасбросок · '+STATS[k],v,'save');
+                const checks=bookmarkCreatureSkills(item.text);
+                const skillGroup=el('details','tm-bookmark-linked-spell');skillGroup.append(el('summary','','Навыки'));host.append(skillGroup);
+                for(const [key,label,stat] of SKILLS){const explicit=Object.prototype.hasOwnProperty.call(checks,key);if(explicit||stats[stat])skillGroup.append(roll(label+(explicit?'':' (базовый)'),explicit?checks[key]:stats[stat].mod,'check'));}
+                const saveGroup=el('details','tm-bookmark-linked-spell');saveGroup.append(el('summary','','Спасброски'));host.append(saveGroup);
+                for(const k of Object.keys(STATS)){const explicit=Object.prototype.hasOwnProperty.call(saves,k);if(explicit||stats[k])saveGroup.append(roll('Спасбросок · '+STATS[k]+(explicit?'':' (базовый)'),explicit?saves[k]:stats[k].mod,'save'));}
                 if(!Object.keys(stats).length)host.append(el('small','','Характеристики не распознаны. Броски не подставляются автоматически.'));
-                mountBookmarkCreatureActions(host,item,entry.bookmarkSlug,mode,el);
+                mountBookmarkCreatureActions(host,item,entry.bookmarkSlug,mode,el,c);
                 const description=el('details','tm-bookmark-linked-spell');description.append(el('summary','','Полное описание'),el('p','',item.text));description.lastChild.style.whiteSpace='pre-wrap';host.append(description);
                 const send=el('button','tm-rb','Описание существа в чат');send.type='button';send.onclick=()=>sendReferenceDescription(item.title,item.text);host.append(send);loaded=true;
             }catch(_){host.replaceChildren(el('small','','Не удалось загрузить существо. Проверьте справочник.'));const retry=el('button','tm-rb','Повторить');retry.type='button';retry.onclick=load;host.append(retry);}finally{busy=false;}
