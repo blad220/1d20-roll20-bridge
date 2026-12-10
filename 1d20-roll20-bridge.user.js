@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      28.4
-// @description  v28.4: creature legendary resources, defenses and manual conditions
+// @version      28.5
+// @description  v28.5: independent creature spellcasting and manual magic resources
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -2548,13 +2548,13 @@
         if(!['feats','glossary','items','bestiary','monsters'].includes(type)||! /^[a-z0-9-]{1,120}$/.test(slug))return null;
         const key=type+':'+slug, storage='tm_reference_v1:'+key;
         if(referenceMemory.has(key))return referenceMemory.get(key);
-        try{const cached=JSON.parse(localStorage.getItem(storage)||'null');if(cached?.text&&(type!=='items'||cached.itemMeta===3)&&Date.now()-cached.at<7*86400000){referenceMemory.set(key,cached);return cached;}}catch(_){}
+        try{const cached=JSON.parse(localStorage.getItem(storage)||'null');if(cached?.text&&(type!=='items'||cached.itemMeta===3)&&(!bookmarkCreatureType(type)||cached.creatureMeta===1)&&Date.now()-cached.at<7*86400000){referenceMemory.set(key,cached);return cached;}}catch(_){}
         if(referencePending.has(key))return referencePending.get(key);
         if((referenceRetry.get(key)||0)>Date.now())return null;
         const job=(async()=>{try{
             let r=await fetch('/wp-json/dnd/v1/item-html/'+type+'/'+slug,{credentials:'same-origin'});if(!r.ok&&bookmarkCreatureType(type))r=await fetch('/wp-json/dnd/v1/item-html/'+(type==='bestiary'?'monsters':'bestiary')+'/'+slug,{credentials:'same-origin'});
             if(!r.ok)throw Error('HTTP '+r.status);const data=await r.json();const text=bookmarkCreatureType(type)?creatureReferenceText(data.html||''):referenceText(data.html||'',type);if(!text)throw Error('No description');
-            const item={text,title:String(data.title||slug),at:Date.now()};if(type==='items'){const doc=new DOMParser().parseFromString(data.html||'','text/html');const root=doc.querySelector('main.detail');item.itemMeta=3;const artNode=root?.querySelector('.detail-art');const rawArt=artNode?.querySelector('img[src]')?.getAttribute('src')||artNode?.getAttribute('src')||artNode?.getAttribute('style')?.match(/url\(\s*['"]?([^'"\)]+)['"]?\s*\)/i)?.[1];try{if(rawArt){const u=new URL(rawArt,location.origin);if(u.origin===location.origin&&u.protocol==='https:'&&!u.username&&!u.password)item.art=u.href;}}catch(_){}item.tags=[...root?.querySelectorAll('.tag-row .tag')||[]].map(n=>n.textContent.trim()).slice(0,20);const description=[...root?.querySelectorAll('section.block')||[]].find(n=>/^(Опис|Description)$/i.test(n.querySelector('.block-label')?.textContent.trim()||''))?.querySelector('.block-body')||root?.querySelector('.prose');item.tables=bookmarkItemTables(description);item.spellContexts={};item.spellLinks=[...description?.querySelectorAll('a[href]')||[]].flatMap(n=>{try{const u=new URL(n.getAttribute('href'),location.origin);const m=u.pathname.match(/^\/spells\/([a-z0-9-]+)\/?$/);if(u.origin!==location.origin||!m)return [];const block=n.closest('p,li,td')||n.parentElement;const context=String(block?.textContent||n.textContent||'').trim().slice(0,2000);(item.spellContexts[m[1]]??=[]).push(context);return [m[1]];}catch(_){return [];}}).slice(0,50);}referenceMemory.set(key,item);
+            const item={text,title:String(data.title||slug),at:Date.now()};if(bookmarkCreatureType(type)){item.creatureMeta=1;item.creatureSpells=creatureSpellLinks(data.html||'');}if(type==='items'){const doc=new DOMParser().parseFromString(data.html||'','text/html');const root=doc.querySelector('main.detail');item.itemMeta=3;const artNode=root?.querySelector('.detail-art');const rawArt=artNode?.querySelector('img[src]')?.getAttribute('src')||artNode?.getAttribute('src')||artNode?.getAttribute('style')?.match(/url\(\s*['"]?([^'"\)]+)['"]?\s*\)/i)?.[1];try{if(rawArt){const u=new URL(rawArt,location.origin);if(u.origin===location.origin&&u.protocol==='https:'&&!u.username&&!u.password)item.art=u.href;}}catch(_){}item.tags=[...root?.querySelectorAll('.tag-row .tag')||[]].map(n=>n.textContent.trim()).slice(0,20);const description=[...root?.querySelectorAll('section.block')||[]].find(n=>/^(Опис|Description)$/i.test(n.querySelector('.block-label')?.textContent.trim()||''))?.querySelector('.block-body')||root?.querySelector('.prose');item.tables=bookmarkItemTables(description);item.spellContexts={};item.spellLinks=[...description?.querySelectorAll('a[href]')||[]].flatMap(n=>{try{const u=new URL(n.getAttribute('href'),location.origin);const m=u.pathname.match(/^\/spells\/([a-z0-9-]+)\/?$/);if(u.origin!==location.origin||!m)return [];const block=n.closest('p,li,td')||n.parentElement;const context=String(block?.textContent||n.textContent||'').trim().slice(0,2000);(item.spellContexts[m[1]]??=[]).push(context);return [m[1]];}catch(_){return [];}}).slice(0,50);}referenceMemory.set(key,item);
             try{localStorage.setItem(storage,JSON.stringify(item));}catch(_){}return item;
         }catch(_){referenceRetry.set(key,Date.now()+60000);return null;}})();
         referencePending.set(key,job);try{return await job;}finally{referencePending.delete(key);}
@@ -4577,6 +4577,65 @@
         controls.append(amount,b('− Урон',()=>change(true)),b('+ Лечение',()=>change(false)));
         box.append(title,track,status,controls);host.append(box);refresh();
     }
+    function creatureSpellLinks(html){
+        const doc=new DOMParser().parseFromString(html,'text/html'),root=doc.querySelector('main.detail')||doc.querySelector('main')||doc.body,out={};
+        for(const a of root.querySelectorAll('a[href]')){
+            try{const u=new URL(a.getAttribute('href'),location.origin),m=u.pathname.match(/^\/spells\/([a-z0-9-]{1,120})\/?$/);if(u.origin!==location.origin||!m)continue;
+                const context=(a.closest('p,li,td')||a.parentElement).textContent.trim().slice(0,1500);(out[m[1]]??=[]).push(context);
+            }catch(_){}
+        }return out;
+    }
+    function creatureSpellDefaults(text){
+        const t=String(text||''),p=bookmarkSpellParameters([t]);
+        const dc=[...new Set([...t.matchAll(/(?:spell save DC|Сл заклинаний|Сл магії|КС заклинань)\s*:?\s*(\d{1,2})/giu)].map(m=>Number(m[1])))];
+        const attack=[...new Set([...t.matchAll(/([+-]\d{1,2})\s*(?:to hit with spell attacks|до влучання заклинаннями|к попаданию заклинаниями)/giu)].map(m=>Number(m[1])))];
+        return {dc:dc.length===1?dc[0]:null,attack:attack.length===1?attack[0]:p.attack};
+    }
+    function mountCreatureMagic(host,item,instanceSlug,owner,mode,el){
+        const links=Object.entries(item.creatureSpells||{}).slice(0,50);if(!links.length)return;
+        const group=el('details','tm-bookmark-linked-spell');group.append(el('summary','','🔮 Магия · '+links.length));host.append(group);
+        const defaults=creatureSpellDefaults(item.text),key='tm_creature_magic_v1:'+resourceKey(owner)+':'+instanceSlug;
+        let prefs={};try{prefs=JSON.parse(localStorage.getItem(key)||'{}')||{};}catch(_){}if(typeof prefs!=='object'||Array.isArray(prefs))prefs={};
+        const persist=()=>{try{localStorage.setItem(key,JSON.stringify(prefs));}catch(_){}};
+        const field=(parent,label,value,min,max)=>{const wrap=el('label','',label+' '),n=el('input');n.type='number';n.min=String(min);n.max=String(max);n.step='1';n.value=value??'';wrap.append(n);parent.append(wrap);return n;};
+        const numeric=(n,min,max)=>n.value.trim()!==''&&Number.isInteger(Number(n.value))&&Number(n.value)>=min&&Number(n.value)<=max?Number(n.value):null;
+        const dc=field(group,'Сл магии',prefs.dc??defaults.dc,1,40),atk=field(group,'Бонус атаки',prefs.atk??defaults.attack,-20,30),mod=field(group,'Мод. магии',prefs.mod,-10,20),lvl=field(group,'Уровень для заговоров',prefs.lvl,1,20);
+        for(const [k,n] of Object.entries({dc,atk,mod,lvl}))n.onchange=()=>{prefs[k]=n.value;persist();};
+        group.append(el('small','','Параметры существа. Не используются характеристики, ячейки и эффекты персонажа. Уровень для заговоров задаётся вручную.'));
+        const conc=el('input');conc.type='text';conc.maxLength=120;conc.placeholder='Заклинание концентрации';conc.value=typeof prefs.conc==='string'?prefs.conc:'';conc.onchange=()=>{prefs.conc=conc.value;persist();};const cl=el('label','','Концентрация ');cl.append(conc);group.append(cl);
+        const clear=el('button','tm-rb','Завершить концентрацию');clear.type='button';clear.onclick=()=>{conc.value='';prefs.conc='';persist();};group.append(clear);
+        for(const [slug,contexts] of links){
+            const det=el('details','tm-bookmark-linked-spell'),summary=el('summary','','🔮 '+(spellInfo(slug).name||slug));det.append(summary);group.append(det);
+            let busy=false,loaded=false;
+            det.addEventListener('toggle',async()=>{if(!det.open||busy||loaded)return;busy=true;const status=el('small','','Загрузка…');det.append(status);
+                try{
+                    let {info,rule}=spellSourceData(slug);info=await resolveSpellDescription(slug,info,null);({info,rule}=spellSourceData(slug));if(!det.isConnected)return;
+                    const base=spellBase(info,rule,slug);if(base===null){status.textContent='Круг не определён';return;}
+                    loaded=true;summary.textContent='🔮 '+(info.name||slug);status.textContent=(contexts||[]).join('\n').slice(0,1800);
+                    const pkey='spell:'+slug,sp=prefs[pkey]&&typeof prefs[pkey]==='object'?prefs[pkey]:{};prefs[pkey]=sp;
+                    const level=el('select');for(let n=base;n<=(base===0?0:9);n++)level.add(new Option(n?n+' круг':'Заговор',String(n)));level.value=String(sp.level??base);if(!level.value)level.value=String(base);level.onchange=()=>{sp.level=Number(level.value);persist();};det.append(level);
+                    const use=(contexts||[]).map(t=>t.match(/^\s*(\d{1,2})\s*\/\s*(?:day|добу|день|сутки)(?:\s+each)?\s*:/iu)).filter(Boolean);
+                    const limits=[...new Set(use.map(m=>Number(m[1])).filter(n=>n>0))];
+                    const atWill=(contexts||[]).some(t=>/^\s*(?:at will|за бажанням|за волею|по желанию)\s*:/iu.test(t));
+                    if(atWill)det.append(el('small','','По желанию'));
+                    if(limits.length===1&&!atWill){const max=limits[0],counter=el('div'),value=el('strong'),minus=el('button','tm-rb','−'),plus=el('button','tm-rb','+'),reset=el('button','tm-rb','Восстановить');let n=Number.isInteger(sp.uses)&&sp.uses>=0&&sp.uses<=max?sp.uses:null;
+                        const refresh=()=>{value.textContent=(n??'?')+' / '+max;minus.disabled=n===null||n===0;plus.disabled=n===null||n===max;};
+                        const set=v=>{n=v;sp.uses=v;persist();refresh();};for(const b of [minus,plus,reset])b.type='button';minus.onclick=()=>set(n-1);plus.onclick=()=>set(n+1);reset.onclick=()=>set(max);counter.append(value,minus,plus,reset);det.append(counter);refresh();}
+                    const model=()=>{const slot={baseLevel:base,castLevel:Number(level.value)},preview=applyUpcast({...info,spellSlug:slug,isCantrip:base===0},rule,slot);return {slot,preview};};
+                    const send=kind=>{const {slot,preview}=model(),name=item.title+' · '+(info.name||slug);let fields=spellChatField('Уровень',slot.castLevel||'Заговор');
+                        if(kind==='hit'){const bonus=numeric(atk,-20,30);if(bonus===null)return alert('Укажите бонус атаки существа');fields+=' {{Попадание=[['+checkDice(mode.value,false)+fmt(bonus)+']]}}';}
+                        else if(kind==='damage'){if(slot.castLevel>base&&!(rule&&rule[1]===base))return alert('Усиление не подтверждено: выберите базовый круг или используйте описание.');const m=numeric(mod,-10,20),l=numeric(lvl,1,20);if(preview.cantripScale&&base===0&&l===null)return alert('Укажите уровень масштабирования заговора');if(m===null&&(preview.diceParts||[]).some(p=>p.kind==='heal'&&p.addMod!==false&&!/[+-]\d+$/.test(p.formula||'')))return alert('Укажите модификатор магии');const f=buildSpellRollFields(preview,'int',{int:m??0},l??1);if(!f)return alert('Формула не распознана');fields+=f;}
+                        else fields+=spellChatField('Описание',info.description,1300);
+                        const save=numeric(dc,1,40);if(preview.save)fields+=spellChatField('Спасбросок цели',preview.save+(save===null?' · Сл не указана':' · Сл '+save));
+                        const old=journalContext;journalContext={name,groupName:name,groupKey:'bookmark-creature:'+instanceSlug+':spell:'+slug+':'+slot.castLevel,phase:kind,record:true,activation:'',concentration:false};try{pushRoll('&{template:default} {{name='+chatSpellText(name,150)+'}}'+fields,name,'spell');}finally{journalContext=old;}
+                    };
+                    const b=(label,fn)=>{const x=el('button','tm-rb',label);x.type='button';x.onclick=fn;det.append(x);};if(info.hasAtk)b('🎯 Попадание',()=>send('hit'));if(info.dice||info.diceParts?.length)b('🎲 Урон / лечение',()=>send('damage'));b('Описание в чат',()=>send('apply'));if(info.conc||info.concentration)b('Отметить концентрацию',()=>{conc.value=info.name||slug;prefs.conc=conc.value;persist();});
+                }catch(_){status.textContent='Не удалось загрузить заклинание';}finally{busy=false;}
+            });
+        }
+        const slots=el('details','tm-bookmark-linked-spell');slots.append(el('summary','','Ячейки · ручной учёт'));group.append(slots);
+        for(let n=1;n<=9;n++){const row=el('div'),k='slot:'+n,p=prefs[k]||{};row.append(el('small','',n+' круг'));const max=field(row,'Макс.',p.max,0,30),left=field(row,'Осталось',p.left,0,30);const sync=()=>{const m=numeric(max,0,30),v=numeric(left,0,30);if(m!==null&&v!==null&&v>m)left.value=String(m);prefs[k]={max:max.value,left:left.value};persist();};max.onchange=left.onchange=sync;slots.append(row);}
+    }
     function mountBookmarkCreature(entry,c,el){
         if(!bookmarkCreatureType(entry.bookmarkType)||entry.creatureMounted)return;entry.creatureMounted=true;
         const panel=el('details','tm-bookmark-linked-spell'),summary=el('summary','','🐉 Характеристики и броски'),host=el('div','tm-bookmark-item-rolls');panel.append(summary,host);entry.card.append(panel);
@@ -4606,6 +4665,7 @@
                 mountCreatureDefenses(host,item,el);
                 const legendary=mountCreatureLegendary(host,item,instanceSlug,c,el);
                 mountBookmarkCreatureActions(host,item,instanceSlug,mode,el,c,legendary);
+                mountCreatureMagic(host,item,instanceSlug,c,mode,el);
                 const description=el('details','tm-bookmark-linked-spell');description.append(el('summary','','Полное описание'),el('p','',item.text));description.lastChild.style.whiteSpace='pre-wrap';host.append(description);
                 const send=el('button','tm-rb','Описание существа в чат');send.type='button';send.onclick=()=>sendReferenceDescription(item.title,item.text);host.append(send);});loaded=true;
             }catch(_){host.replaceChildren(el('small','','Не удалось загрузить существо. Проверьте справочник.'));const retry=el('button','tm-rb','Повторить');retry.type='button';retry.onclick=load;host.append(retry);}finally{busy=false;}
