@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      26.9
-// @description  v26.9: dedicated 1d20 bookmark action group
+// @version      27.0
+// @description  v27.0: independent native bookmark library with groups and categories
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -559,6 +559,7 @@
     #tm-d .tm-dashboard-card .tm-spell-result{line-height:1.45;min-width:0;white-space:normal;word-break:normal;overflow-wrap:break-word}
     #tm-d .tm-spell-average b{white-space:nowrap;flex:0 0 auto}
     #tm-d .tm-dashboard-card details{margin-top:0;overflow-wrap:anywhere}
+    #tm-d .tm-native-bookmark-toolbar{display:grid;gap:6px;position:sticky;top:0;z-index:3;background:#20212a;padding:6px 0}#tm-d .tm-native-bookmark-toolbar>input,#tm-d .tm-native-bookmark-toolbar>select{width:100%;min-width:0}#tm-d .tm-native-bookmarks{margin-top:8px}
     #tm-d.tm-sheet-compact .tm-unified-grid{align-items:stretch}
     #tm-unified-tooltip>div{white-space:pre-wrap;overflow-wrap:anywhere}
     #tm-combat-journal .tm-journal-toolbar{display:grid;gap:7px;padding:8px;margin:5px 0 10px;border:1px solid #655674;border-radius:9px;background:#211f2b}#tm-combat-journal .tm-journal-toolbar .tm-rb,#tm-combat-journal .tm-journal-card .tm-rb{border:1px solid #665a79;border-radius:6px;padding:5px 8px;background:#302b40;color:#eee;font-size:11px;line-height:1.3;cursor:pointer}#tm-combat-journal .tm-rb:hover{filter:brightness(1.18)}#tm-combat-journal .tm-rb:focus-visible{outline:2px solid #a78bfa;outline-offset:2px}#tm-combat-journal .tm-journal-toolbar .tm-journal-searchbar{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:4px}#tm-combat-journal .tm-journal-searchbar input{min-width:0;width:100%;box-sizing:border-box;background:#191821;color:#eee;border:1px solid #665a79;border-radius:6px;padding:7px}#tm-combat-journal .tm-journal-searchbar select{grid-column:1/-1;width:100%;padding:6px}#tm-combat-journal .tm-journal-searchbar>button:nth-of-type(n+3),#tm-combat-journal .tm-journal-searchbar>strong{grid-column:1/-1}#tm-combat-journal .tm-journal-result{white-space:normal;overflow-wrap:anywhere;font-weight:700}#tm-combat-journal .tm-journal-result>span[title]{cursor:help}#tm-combat-journal .tm-journal-result .tm-journal-die-icon{display:inline;min-width:0;font-size:.85em;opacity:.85;margin-right:2px;color:inherit;vertical-align:baseline}#tm-combat-journal .tm-journal-dice{display:flex;flex-wrap:wrap;gap:4px;flex:1 0 100%;align-items:center;padding:2px 0}#tm-combat-journal .tm-journal-die{display:inline-flex;align-items:center;justify-content:center;min-width:21px;height:21px;padding:0 4px;border:1px solid #76678d;border-radius:5px;background:#302b40;color:#eee;font:bold 11px system-ui}#tm-combat-journal .tm-journal-die[data-natural=low]{color:#fda4af;border-color:#ef4444;background:#7f1d1d55}#tm-combat-journal .tm-journal-die[data-natural=high]{color:#86efac;border-color:#22c55e;background:#14532d66}#tm-combat-journal .tm-journal-die[data-dropped=true]{opacity:.55;text-decoration:line-through}#tm-combat-journal .tm-journal-scopes{display:grid;grid-template-columns:1fr 1fr;gap:3px;background:#17161f;border-radius:8px;padding:3px}#tm-combat-journal .tm-journal-scopes .tm-rb[aria-pressed=true],#tm-combat-journal .tm-journal-tools .tm-rb[aria-pressed=true],#tm-combat-journal .tm-journal-card .tm-rb[aria-pressed=true]{background:#584478;border-color:#a78bfa;color:#fff}#tm-combat-journal .tm-journal-tools{display:flex;flex-wrap:wrap;gap:5px}#tm-combat-journal .tm-journal-tools .tm-rb{flex:1}#tm-combat-journal .tm-journal-settings>summary{color:#c4b5fd;cursor:pointer;font-size:11px;padding:4px}#tm-combat-journal .tm-journal-retry{display:flex;justify-content:flex-end}#tm-combat-journal .tm-journal-retry .tm-rb{color:#ddd6fe;border-color:#8b70ba;background:#392d50}#tm-combat-journal .tm-journal-retry .tm-rb:disabled{opacity:.5;cursor:default}#tm-combat-journal .tm-journal-head button:last-child{color:#fda4af}#tm-combat-journal .tm-journal-head button{padding:3px!important} #tm-combat-journal .tm-journal-divider{display:flex;align-items:center;gap:8px;color:#b9a7d5;font-size:11px;margin:12px 0 5px}#tm-combat-journal .tm-journal-divider:before,#tm-combat-journal .tm-journal-divider:after{content:'';flex:1;border-top:1px solid #514260}#tm-combat-journal .tm-journal-tabs{display:flex;flex-wrap:wrap;gap:4px}#tm-combat-journal .tm-journal-tabs [aria-pressed=true]{border-color:#a78bfa;background:#493579}#tm-combat-journal .tm-journal-group-head,#tm-combat-journal .tm-journal-roll{display:flex;align-items:center;gap:5px;flex-wrap:wrap}#tm-combat-journal .tm-journal-group-head strong,#tm-combat-journal .tm-journal-roll span{flex:1;min-width:80px}#tm-combat-journal .tm-journal-entry{border-top:1px solid #42404d;padding-top:5px;display:grid;gap:4px}#tm-combat-journal select{max-width:100%;background:#252332;color:#eee;border:1px solid #514260;border-radius:5px} 
@@ -4153,6 +4154,28 @@
         return {id:baseId+'#'+occurrence,name:data.name,kind:data.kind,origin:data.origin,
             text:(data.name+' '+data.origin+' '+(data.spell?'магия заклинание spell ':'')+data.search).toLowerCase()};
     }
+    const BOOKMARK_TYPES={spells:'🔮 Заклинания',items:'💎 Предметы',bestiary:'🐉 Бестиарий',monsters:'🐉 Бестиарий',feats:'🌟 Таланты',glossary:'📖 Глоссарий',classes:'⚔ Классы',races:'👤 Народы',backgrounds:'📜 Предыстории'};
+    function readNativeBookmarks(c,raw){
+        if(raw===undefined)try{raw=JSON.parse(localStorage.getItem('dnd_favorites')||'{}');}catch(_){raw={};}
+        const groups=(Array.isArray(raw?.groups)?raw.groups:[]).filter(g=>g&&g.id!=null).map(g=>({id:String(g.id),name:String(g.name||g.id)}));
+        const rows=new Map(),add=(type,slug,ids=[])=>{if(!/^[a-z0-9-]{1,50}$/.test(type)||typeof slug!=='string'||!/^[a-z0-9-]{1,120}$/.test(slug))return;const key=type+'/'+slug;let x=rows.get(key);if(!x){x={type,slug,groups:[]};rows.set(key,x);}x.groups=[...new Set([...x.groups,...ids.map(String)])];};
+        for(const [type,list] of Object.entries(raw?.items||{}))if(Array.isArray(list))for(const slug of list)add(type,slug);
+        for(const [key,ids] of Object.entries(raw?.member||{})){const [type,slug,...rest]=key.split('/');if(!rest.length&&Array.isArray(ids))add(type,slug,ids);}
+        const name=String(c?.charName||'').replace(/\s*\(копия\)/gi,'').trim().toLowerCase();
+        return {groups,rows:[...rows.values()],preferred:groups.find(g=>g.name.trim().toLowerCase()===name)?.id??'@all'};
+    }
+    function mountNativeBookmarkLibrary(root,c,entries,el){
+        const lib=readNativeBookmarks(c),key='tm_native_bookmarks_v1:'+resourceKey(c);let prefs={};try{prefs=JSON.parse(localStorage.getItem(key)||'{}')||{};}catch(_){}if(typeof prefs!=='object'||Array.isArray(prefs))prefs={};
+        const valid=new Set(['@all','@general',...lib.groups.map(g=>g.id)]);let group=valid.has(prefs.group)?prefs.group:lib.preferred;let category=typeof prefs.category==='string'?prefs.category:'all';
+        const save=()=>{try{localStorage.setItem(key,JSON.stringify(prefs));}catch(_){}};
+        const panel=el('details','tm-dashboard-group tm-native-bookmarks');panel.style.setProperty('--group-color','#c4b5fd');panel.open=prefs.open===true;const summary=el('summary','','🔖 Закладки 1d20'),total=el('span','tm-dashboard-count');summary.append(total);panel.append(summary);
+        const bar=el('div','tm-native-bookmark-toolbar'),search=el('input');search.type='search';search.placeholder='Поиск в закладках…';search.value=prefs.query||'';search.setAttribute('aria-label','Поиск в закладках');const select=el('select');select.setAttribute('aria-label','Группа закладок');const groupRows=[['@all','Все группы'],['@general','Загальне'],...lib.groups.map(g=>[g.id,g.name])];const belongs=(x,id)=>id==='@all'||(id==='@general'?x.groups.length===0:x.groups.includes(id));
+        for(const [id,name] of groupRows)select.add(new Option(name+' · '+lib.rows.filter(x=>belongs(x,id)).length,id));select.value=group;bar.append(select,search);const tabs=el('div','tm-dashboard-chips');bar.append(tabs);panel.append(bar);const grid=el('div','tm-dashboard-grid'),empty=el('small','','В этой группе нет подходящих закладок');panel.append(grid,empty);root.append(panel);
+        const refresh=()=>{const rows=lib.rows.filter(x=>belongs(x,group));const types=[...new Set(rows.map(x=>x.type))];if(category!=='all'&&!types.includes(category))category='all';tabs.replaceChildren();for(const type of ['all',...types]){const b=el('button','tm-dashboard-chip',(type==='all'?'Все':BOOKMARK_TYPES[type]||type)+' · '+rows.filter(x=>type==='all'||x.type===type).length);b.type='button';b.setAttribute('aria-pressed',String(category===type));b.onclick=()=>{category=type;refresh();};tabs.append(b);}
+        const q=search.value.trim().toLowerCase();let n=0;for(const x of entries){const row=lib.rows.find(r=>r.type===x.bookmarkType&&r.slug===x.bookmarkSlug);const show=!!row&&belongs(row,group)&&(category==='all'||row.type===category)&&[x.text,x.card.textContent.toLowerCase()].join(' ').includes(q);x.card.hidden=!show;if(show)n++;}total.textContent=n+'/'+rows.length;empty.hidden=n>0;prefs.group=group;prefs.category=category;prefs.query=search.value;save();};
+        for(const x of entries){grid.append(x.card);x.star.hidden=true;x.card.draggable=false;}
+        select.onchange=()=>{group=select.value;category='all';refresh();};search.oninput=refresh;panel.addEventListener('toggle',()=>{if(panel.isConnected){prefs.open=panel.open;save();}});refresh();return panel;
+    }
     function collectDashboardActions(d){
         const keyCounts=new Map(),models=[];
         const sources=d.querySelectorAll('[data-section=attacks] .tm-weapon-card,[data-section=abilities] .tm-weapon-card,.tm-spell-entry>.tm-spell,[data-section=favorites] .tm-bookmark-reference');
@@ -4164,7 +4187,7 @@
             const bookmark=!!src.closest('[data-section=favorites]');const origin=bookmark?'Закладки 1d20':src.closest('.tm-feature-group')?.querySelector('summary')?.textContent||src.closest('.tm-weapon-card')?.parentElement.closest('.tm-weapon-card')?.querySelector('strong')?.textContent||src.querySelector('header small')?.textContent||(spell?'Магия':src.closest('[data-section=attacks]')?'Атаки':'Особенности');
             const anchor=src.querySelector('[data-eqid],[data-slug],[data-gear-id],[data-gear-spell-id]');
             const model=dashboardActionModel({name,origin,spell,kind:cardActionType(src),gearSpellKey:src.dataset.gearSpellKey||'',eqid:anchor?.dataset.eqid||'',slug:anchor?.dataset.slug||src.dataset.bookmarkSlug||'',ability:anchor?.dataset.ability||'',gearId:anchor?.dataset.gearId||'',search:(src.closest('.tm-spell-entry')?.dataset.search||'')+' '+(src.dataset.bookmarkSlug||'')},keyCounts);
-            model.types=cardActionTypes(src);model.bookmark=bookmark;models.push({model,heading,buttons,dynamic:src.querySelector(':scope > .tm-dynamic-feature'),tabs:[...src.querySelectorAll('.tm-slot-tab')].filter(own),facts:src.querySelector(':scope > .tm-spell-quickfacts'),tags:src.querySelector(':scope > .tm-spell-tags'),result:src.querySelector(':scope > .tm-spell-result')});
+            model.types=cardActionTypes(src);model.bookmark=bookmark;model.bookmarkType=spell?'spells':src.dataset.bookmarkType;model.bookmarkSlug=anchor?.dataset.slug||src.dataset.bookmarkSlug;models.push({model,heading,buttons,dynamic:src.querySelector(':scope > .tm-dynamic-feature'),tabs:[...src.querySelectorAll('.tm-slot-tab')].filter(own),facts:src.querySelector(':scope > .tm-spell-quickfacts'),tags:src.querySelector(':scope > .tm-spell-tags'),result:src.querySelector(':scope > .tm-spell-result')});
         }return models;
     }
     function mountActionDashboard(d,c){
@@ -4182,12 +4205,12 @@
         const save=()=>{try{localStorage.setItem(stateKey,JSON.stringify(state));}catch(_){count.title='Не удалось сохранить настройки';}};
         const chips=el('div','tm-dashboard-chips');filters.append(chips);
         filter.hidden=true;
-        const chipButtons=new Map();for(const [key,label,color] of [['all','Все','#c4b5fd'],['favorites','★','#fbbf24'],['recent','↶','#67e8f9'],['bookmarks','🔖','#c4b5fd'],...dashboardGroups]){const b=el('button','tm-dashboard-chip',label);b.type='button';b.style.setProperty('--chip',color);b.title=key==='favorites'?'Избранное':key==='recent'?'Недавние броски и применения':key==='bookmarks'?'Закладки 1d20':label;b.onclick=()=>{quick=key;filter.value=key==='favorites'||key==='recent'||key==='bookmarks'?'all':key;update();};chips.append(b);chipButtons.set(key,b);}
-        if(dashboardFilter!=='all')quick=dashboardFilter;
+        const chipButtons=new Map();for(const [key,label,color] of [['all','Все','#c4b5fd'],['favorites','★','#fbbf24'],['recent','↶','#67e8f9'],...dashboardGroups]){const b=el('button','tm-dashboard-chip',label);b.type='button';b.style.setProperty('--chip',color);b.title=key==='favorites'?'Избранное':key==='recent'?'Недавние броски и применения':key==='bookmarks'?'Закладки 1d20':label;b.onclick=()=>{quick=key;filter.value=key==='favorites'||key==='recent'||key==='bookmarks'?'all':key;update();};chips.append(b);chipButtons.set(key,b);}
+        if(quick==='bookmarks')quick='all';if(dashboardFilter!=='all')quick=dashboardFilter;
         const mirrorControl=(id,label)=>{const src=d.querySelector('#'+id);if(!src)return;const wrap=el('label','','');const n=src.cloneNode(true);n.removeAttribute('id');n.removeAttribute('class');if(src.type==='checkbox'){n.checked=src.checked;wrap.append(n,document.createTextNode(' '+label));}else{n.value=src.value;wrap.append(document.createTextNode(label+' '),n);}n.onchange=()=>{if(src.type==='checkbox')src.checked=n.checked;else src.value=n.value;src.dispatchEvent(new Event('change',{bubbles:true}));if(src.isConnected&&id!=='tm-roll-mode')renderDrawer();};filters.append(wrap);};
         mirrorControl('tm-roll-mode','Бросок');mirrorControl('tm-critical','Крит.');mirrorControl('tm-attack-count','Атак');
-        const groups=new Map();for(const [key,label,color] of [...dashboardGroups,['bookmarks','🔖 Закладки 1d20','#c4b5fd']]){const g=el('details','tm-dashboard-group');g.style.setProperty('--group-color',color);g.dataset.kind=key;g.open=disclosure['group:'+key]===true;const summary=el('summary','',label),num=el('span','tm-dashboard-count','0');summary.append(num);const grid=el('div','tm-dashboard-grid');g.append(summary,grid);g.addEventListener('toggle',()=>{if(g.isConnected&&!temporaryDisclosure&&g.open!==(disclosure['group:'+key]===true)){disclosure['group:'+key]=g.open;saveDisclosure();}});body.append(g);groups.set(key,{g,grid,num});}
-        const entries=[];
+        const groups=new Map();for(const [key,label,color] of dashboardGroups){const g=el('details','tm-dashboard-group');g.style.setProperty('--group-color',color);g.dataset.kind=key;g.open=disclosure['group:'+key]===true;const summary=el('summary','',label),num=el('span','tm-dashboard-count','0');summary.append(num);const grid=el('div','tm-dashboard-grid');g.append(summary,grid);g.addEventListener('toggle',()=>{if(g.isConnected&&!temporaryDisclosure&&g.open!==(disclosure['group:'+key]===true)){disclosure['group:'+key]=g.open;saveDisclosure();}});body.append(g);groups.set(key,{g,grid,num});}
+        const entries=[],bookmarkEntries=[];
         const makeProxy=(source,label,id)=>{const b=el('button','tm-rb',label||source.textContent.trim());b.type='button';b.disabled=source.disabled;if(source.dataset.modeButtonTypes)b.dataset.modeButtonTypes=source.dataset.modeButtonTypes;const hint=source.dataset.tmTooltip||source.title;if(hint){addSheetHint(b,hint);liveHintSources.set(b,source);}b.onclick=()=>{if(source.isConnected&&!source.disabled){if(!source.matches('.tm-spell-share,[data-composer-entry]')&&!/описание|справочник/i.test(source.textContent)){state.recent=[id,...state.recent.filter(x=>x!==id)].slice(0,12);save();}const previous=journalContext;const src=source.closest('.tm-spell,.tm-weapon-card');const desc=source.matches('.tm-spell-share,[data-gear-spell-roll=info]')||/^Описание(?: в чат)?$/.test(source.textContent.trim());const durationText=src?.querySelector('.tm-fact-duration');const types=source.dataset.modeButtonTypes?.split(/\s+/)|| (src?cardActionTypes(src):[]);const costTypes=types.filter(x=>journalCostKeys.includes(x));journalContext={skip:desc,record:!desc,activation:costTypes.length===1?costTypes[0]:'',name:src?.querySelector('strong')?.textContent.trim()||source.textContent.trim(),duration:/применить|активировать/i.test(source.textContent)?journalDuration(durationText?.dataset.tmTooltip||durationText?.title||durationText?.textContent):0};try{invokeRollAction(source);}finally{journalContext=previous;}if(root.isConnected)update();}};return b;};
         for(const binding of collectDashboardActions(d)){
             const {model,heading,buttons,tabs,facts,tags,result,dynamic}=binding;
@@ -4213,7 +4236,7 @@
             if(controls.childElementCount)card.append(controls);
             const damageSource=buttons.find(b=>b.dataset.weaponRoll==='damage');if(damageSource){mountWeaponTraits(card,c,damageSource);mountWeaponOptions(card,c,damageSource);}
 
-            group.grid.append(card);entries.push({card,kind,types:model.types,id,star,group,text:model.text+(dynamic?' '+dynamic.textContent.toLowerCase():'')});
+            const entry={card,kind,types:model.types,id,star,group,text:model.text+(dynamic?' '+dynamic.textContent.toLowerCase():''),bookmarkType:model.bookmarkType,bookmarkSlug:model.bookmarkSlug};if(model.bookmark)bookmarkEntries.push(entry);else{group.grid.append(card);entries.push(entry);}
         }
         if(entries.some(x=>x.kind==='weapon')){
             const group=groups.get('action'),card=el('article','tm-dashboard-card');card.dataset.kind='action';
@@ -4227,7 +4250,7 @@
         const update=()=>{dashboardQuery=search.value;dashboardFilter=filter.value;dashboardQuick=quick;const q=dashboardQuery.trim().toLowerCase();const isSpecial=quick==='favorites'||quick==='recent';const order=quick==='favorites'?state.favorites:state.recent;let total=0;
             for(const x of entries){const favored=state.favorites.includes(x.id);x.star.textContent=favored?'★':'☆';x.star.title=favored?'Убрать из избранного':'Добавить в избранное';x.star.setAttribute('aria-pressed',String(favored));x.star.setAttribute('aria-label',x.star.title);x.card.draggable=quick==='favorites'&&favored;for(const b of x.card.querySelectorAll('[data-mode-button-types]'))b.hidden=!isSpecial&&quick!=='all'&&quick!=='bookmarks'&&!b.dataset.modeButtonTypes.split(/\s+/).includes(quick);x.card.hidden=!(isSpecial?order.includes(x.id):quick==='all'||(quick==='bookmarks'?x.group===groups.get('bookmarks'):(x.types||[x.kind]).includes(quick)))||!x.text.includes(q);if(!x.card.hidden)total++;}
             if(isSpecial){const byId=new Map(entries.map(x=>[x.id,x.card]));orderDashboardCards(specialGrid,order.map(id=>byId.get(id)).filter(Boolean));}else{const cardsByGroup=new Map();for(const x of entries){if(!cardsByGroup.has(x.group.grid))cardsByGroup.set(x.group.grid,[]);cardsByGroup.get(x.group.grid).push(x.card);}for(const [grid,cards] of cardsByGroup)orderDashboardCards(grid,cards);}special.hidden=!isSpecial;specialTitle.textContent=(quick==='favorites'?'Избранное · перетащи для сортировки':'Недавние действия')+' · '+total;
-            temporaryDisclosure=!!q||quick!=='all';for(const [key,{g,grid,num}] of groups){const n=[...grid.children].filter(x=>!x.hidden).length;g.hidden=isSpecial||!n;num.textContent=String(n);const desired=temporaryDisclosure?(!isSpecial&&n>0):disclosure['group:'+key]===true;if(g.open!==desired)g.open=desired;}const specialDesired=isSpecial?true:disclosure.special===true;if(special.open!==specialDesired)special.open=specialDesired;for(const [key,b] of chipButtons)b.setAttribute('aria-pressed',String(key===quick));count.textContent='Найдено: '+total;heading.textContent=(body.hidden?'›':'⌄')+' Действия · '+total;};search.oninput=update;search.onkeydown=e=>{if(e.key==='Escape'&&search.value){e.preventDefault();e.stopPropagation();search.value='';update();}};filter.onchange=()=>{quick=filter.value;update();};d.append(root);update();mountCombatCenter(root,c);
+            temporaryDisclosure=!!q||quick!=='all';for(const [key,{g,grid,num}] of groups){const n=[...grid.children].filter(x=>!x.hidden).length;g.hidden=isSpecial||!n;num.textContent=String(n);const desired=temporaryDisclosure?(!isSpecial&&n>0):disclosure['group:'+key]===true;if(g.open!==desired)g.open=desired;}const specialDesired=isSpecial?true:disclosure.special===true;if(special.open!==specialDesired)special.open=specialDesired;for(const [key,b] of chipButtons)b.setAttribute('aria-pressed',String(key===quick));count.textContent='Найдено: '+total;heading.textContent=(body.hidden?'›':'⌄')+' Действия · '+total;};search.oninput=update;search.onkeydown=e=>{if(e.key==='Escape'&&search.value){e.preventDefault();e.stopPropagation();search.value='';update();}};filter.onchange=()=>{quick=filter.value;update();};d.append(root);update();mountNativeBookmarkLibrary(root,c,bookmarkEntries,el);mountCombatCenter(root,c);
     }
     // The source DOM is still required by the dashboard proxy buttons.
     // Separate presentation after all source controls have been bound.
@@ -4378,21 +4401,10 @@
 
         const equipmentSpells=gearSpellEntries(activeChar);
         const charSpellSlugs = uniqueCharSpells.map(s => typeof s === 'string' ? s : s.slug).filter(Boolean);
-        const favItems = [], favSpells = [], favReferences = [];
-        const addBookmark=(type,slug)=>{if(typeof slug!=='string'||!/^[a-z0-9-]{1,120}$/.test(slug))return;const list=type==='items'?favItems:type==='spells'?favSpells:null;if(list){if(!list.includes(slug))list.push(slug);}else if(['feats','glossary'].includes(type)&&!favReferences.some(x=>x.type===type&&x.slug===slug))favReferences.push({type,slug});};
-        try {
-            const fav = JSON.parse(localStorage.getItem('dnd_favorites'));
-            const cleanName = (activeChar.charName || '').replace(/\s*\(копия\)/gi, '').trim().toLowerCase();
-            const grp = (Array.isArray(fav?.groups) ? fav.groups : []).find(g => String(g?.name || '').toLowerCase() === cleanName);
-            if (grp && fav?.member) {
-                Object.entries(fav.member).forEach(([k, ids]) => {
-                    if (!Array.isArray(ids) || !ids.includes(grp.id)) return;
-                    const [type,slug,...rest]=k.split('/');if(!rest.length)addBookmark(type,slug);
-                });
-            } else {
-                for(const type of ['items','spells','feats','glossary'])if(Array.isArray(fav?.items?.[type]))fav.items[type].forEach(s=>addBookmark(type,s));
-            }
-        } catch (e) {}
+        const bookmarkLibrary=readNativeBookmarks(activeChar);
+        const favSpells=bookmarkLibrary.rows.filter(x=>x.type==='spells').map(x=>x.slug);
+        const favItems=bookmarkLibrary.rows.filter(x=>x.type==='items').map(x=>x.slug);
+        const favReferences=bookmarkLibrary.rows.filter(x=>!['spells','items'].includes(x.type));
         ensureSpellsLoaded([...new Set([...charSpellSlugs,...favSpells,...equipmentSpells.map(x=>x.a.spellSlug)])]);
 
         const sectionParts = {};
@@ -4838,7 +4850,7 @@
         if(index===null&&!enabled&&!readComposerLinks(activeChar)[id]?.length){card.remove();continue;}
         if(enabled&&ability)for(const b of card.querySelectorAll('.tm-gear-structured'))if(!b.dataset.gearKind.endsWith(':info'))b.remove();
     }
-    for(const card of d.querySelectorAll('.tm-bookmark-reference')){const type=card.dataset.bookmarkType,slug=card.dataset.bookmarkSlug,title=card.querySelector('strong'),button=card.querySelector('.tm-bookmark-description');referenceHint(title,type,slug,title.textContent);const desc=referenceButton(type,slug,title.textContent);button.replaceWith(desc);}
+    for(const card of d.querySelectorAll('.tm-bookmark-reference')){const type=card.dataset.bookmarkType,slug=card.dataset.bookmarkSlug,title=card.querySelector('strong'),button=card.querySelector('.tm-bookmark-description');if(['items','feats','glossary'].includes(type)){referenceHint(title,type,slug,title.textContent);const desc=referenceButton(type,slug,title.textContent);button.replaceWith(desc);}else{button.textContent='Открыть на 1d20';button.onclick=()=>window.open('https://1d20.com.ua/'+encodeURIComponent(type)+'/'+encodeURIComponent(slug)+'/','_blank','noopener,noreferrer');}}
     consolidateCombatFeatures(d);
     if(!['sheet','actions'].includes(d.dataset.mode))for(const b of d.querySelectorAll('[data-weapon-roll=damage]')){mountWeaponTraits(b.closest('.tm-weapon-card'),activeChar,b);mountWeaponOptions(b.closest('.tm-weapon-card'),activeChar,b);}
     mountAttackComposers(d,activeChar);
