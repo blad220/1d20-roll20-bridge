@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      28.6
-// @description  v28.6: creature quick switch, disclosure state and parser diagnostics
+// @version      28.7
+// @description  v28.7: resilient reference loading and item failure diagnostics
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -2533,10 +2533,28 @@
         }
     }
     const referencePending=new Map(), referenceMemory=new Map(), referenceRetry=new Map();
+    const referenceErrors=new Map();
+    let referenceActive=0;const referenceQueue=[];
+    async function referenceRequest(url){
+        if(referenceActive>=4)await new Promise(resolve=>referenceQueue.push(resolve));else referenceActive++;
+        try{
+            const r=await fetch(url,{credentials:'same-origin',headers:{Accept:'application/json, text/html;q=0.9'}});
+            if(!r.ok)throw Error('HTTP '+r.status);
+            const body=await r.text();let data=null;try{data=JSON.parse(body);}catch(_){}
+            const value=typeof data==='string'?data:data?.html??data?.content?.rendered??data?.content??data?.data?.html??data?.data?.content??data?.data?.content?.rendered??(data===null?body:'');
+            const html=typeof value==='string'?value:typeof value?.rendered==='string'?value.rendered:'';
+            if(!html.trim())throw Error('Ответ без HTML ('+(data&&typeof data==='object'?Object.keys(data).slice(0,8).join(', '):'пусто')+')');
+            return {html,title:typeof data?.title==='string'?data.title:data?.title?.rendered||data?.data?.title||''};
+        }finally{const next=referenceQueue.shift();if(next)next();else referenceActive--;}
+    }
+    function referenceDescriptionRoot(doc){
+        const blocks=[...doc.querySelectorAll('section.block')],section=blocks.find(n=>/^(Опис|Описание|Description)$/i.test(n.querySelector('.block-label')?.textContent.trim()||''));
+        return section?.querySelector('.block-body')||section||doc.querySelector('main.detail .prose, .detail .prose, .item-description, .entry-content .prose, main .block-body, .detail .block-body, .prose');
+    }
+    function referenceErrorText(type,slug){return referenceErrors.get(type+':'+slug)?.message||'Причина пока неизвестна';}
     function referenceText(html,type){
         const doc=new DOMParser().parseFromString(html,'text/html');
-        const blocks=[...doc.querySelectorAll('section.block')];
-        const root=blocks.find(n=>/^(Опис|Description)$/i.test(n.querySelector('.block-label')?.textContent.trim()||''))?.querySelector('.block-body') || doc.querySelector('main.detail .prose');
+        const root=referenceDescriptionRoot(doc)||(type==='items'?doc.querySelector('main.detail,article.detail,.detail'):null);
         if(!root&&type!=='items')return '';
         const details=type==='items'?[...doc.querySelectorAll('.def-cell,.stats .stat')].map(n=>{const k=n.querySelector('.k,.stat-label')?.textContent.trim();const v=n.querySelector('.v,.stat-value')?.textContent.trim();return k&&v?k+': '+v:'';}).filter(Boolean).join('\n'):'';
         if(!root)return details.slice(0,14000);
@@ -2544,20 +2562,46 @@
         root.querySelectorAll('p,h2,h3,h4,li,br').forEach(n=>n.append(doc.createTextNode('\n')));
         return (details+(details?'\n\n':'')+root.textContent.trim()).replace(/[ \t]+/g,' ').replace(/\n\s*\n/g,'\n\n').slice(0,14000);
     }
-    async function loadReference(type,slug){
-        if(!['feats','glossary','items','bestiary','monsters'].includes(type)||! /^[a-z0-9-]{1,120}$/.test(slug))return null;
-        const key=type+':'+slug, storage='tm_reference_v1:'+key;
-        if(referenceMemory.has(key))return referenceMemory.get(key);
-        try{const cached=JSON.parse(localStorage.getItem(storage)||'null');if(cached?.text&&(type!=='items'||cached.itemMeta===3)&&(!bookmarkCreatureType(type)||cached.creatureMeta===1)&&Date.now()-cached.at<7*86400000){referenceMemory.set(key,cached);return cached;}}catch(_){}
+    async function loadReference(type,slug,force=false){
+        if(!['feats','glossary','items','bestiary','monsters'].includes(type)||! /^[a-z0-9-]{1,120}$/.test(slug)){referenceErrors.set(type+':'+slug,{message:'Некорректный тип или идентификатор закладки'});return null;}
+        const key=type+':'+slug,storage='tm_reference_v1:'+key;let stale=null;
         if(referencePending.has(key))return referencePending.get(key);
-        if((referenceRetry.get(key)||0)>Date.now())return null;
-        const job=(async()=>{try{
-            let r=await fetch('/wp-json/dnd/v1/item-html/'+type+'/'+slug,{credentials:'same-origin'});if(!r.ok&&bookmarkCreatureType(type))r=await fetch('/wp-json/dnd/v1/item-html/'+(type==='bestiary'?'monsters':'bestiary')+'/'+slug,{credentials:'same-origin'});
-            if(!r.ok)throw Error('HTTP '+r.status);const data=await r.json();const text=bookmarkCreatureType(type)?creatureReferenceText(data.html||''):referenceText(data.html||'',type);if(!text)throw Error('No description');
-            const item={text,title:String(data.title||slug),at:Date.now()};if(bookmarkCreatureType(type)){item.creatureMeta=1;item.creatureSpells=creatureSpellLinks(data.html||'');}if(type==='items'){const doc=new DOMParser().parseFromString(data.html||'','text/html');const root=doc.querySelector('main.detail');item.itemMeta=3;const artNode=root?.querySelector('.detail-art');const rawArt=artNode?.querySelector('img[src]')?.getAttribute('src')||artNode?.getAttribute('src')||artNode?.getAttribute('style')?.match(/url\(\s*['"]?([^'"\)]+)['"]?\s*\)/i)?.[1];try{if(rawArt){const u=new URL(rawArt,location.origin);if(u.origin===location.origin&&u.protocol==='https:'&&!u.username&&!u.password)item.art=u.href;}}catch(_){}item.tags=[...root?.querySelectorAll('.tag-row .tag')||[]].map(n=>n.textContent.trim()).slice(0,20);const description=[...root?.querySelectorAll('section.block')||[]].find(n=>/^(Опис|Description)$/i.test(n.querySelector('.block-label')?.textContent.trim()||''))?.querySelector('.block-body')||root?.querySelector('.prose');item.tables=bookmarkItemTables(description);item.spellContexts={};item.spellLinks=[...description?.querySelectorAll('a[href]')||[]].flatMap(n=>{try{const u=new URL(n.getAttribute('href'),location.origin);const m=u.pathname.match(/^\/spells\/([a-z0-9-]+)\/?$/);if(u.origin!==location.origin||!m)return [];const block=n.closest('p,li,td')||n.parentElement;const context=String(block?.textContent||n.textContent||'').trim().slice(0,2000);(item.spellContexts[m[1]]??=[]).push(context);return [m[1]];}catch(_){return [];}}).slice(0,50);}referenceMemory.set(key,item);
-            try{localStorage.setItem(storage,JSON.stringify(item));}catch(_){}return item;
-        }catch(_){referenceRetry.set(key,Date.now()+60000);return null;}})();
+        if(!force&&referenceMemory.has(key))return referenceMemory.get(key);
+        try{const cached=JSON.parse(localStorage.getItem(storage)||'null');if(cached?.text){stale=cached;if(!force&&(type!=='items'||cached.itemMeta===4)&&(!bookmarkCreatureType(type)||cached.creatureMeta===1)&&Date.now()-cached.at<7*86400000){referenceMemory.set(key,cached);return cached;}}}catch(_){}
+        if(!force&&(referenceRetry.get(key)||0)>Date.now())return stale;
+        const job=(async()=>{
+            const paths=['/wp-json/dnd/v1/item-html/'+type+'/'+slug];
+            if(bookmarkCreatureType(type))paths.push('/wp-json/dnd/v1/item-html/'+(type==='bestiary'?'monsters':'bestiary')+'/'+slug);
+            if(type==='items')paths.push('/?rest_route=/dnd/v1/item-html/items/'+slug,'/items/'+slug+'/');
+            const attempts=[];
+            for(const path of paths){
+                try{
+                    const data=await referenceRequest(path),doc=new DOMParser().parseFromString(data.html,'text/html');
+                    if(path.startsWith('/items/')&&!doc.querySelector('main.detail,article.detail,.detail'))throw Error('На странице не найден блок предмета');
+                    const text=bookmarkCreatureType(type)?creatureReferenceText(data.html):referenceText(data.html,type);
+                    if(!text)throw Error('HTML получен, описание не найдено');
+                    const item={text,title:String(data.title||doc.querySelector('main.detail h1,.detail h1,h1')?.textContent.trim()||slug),at:Date.now()};
+                    // Optional enrichments must never make the base description unavailable.
+                    if(bookmarkCreatureType(type)){item.creatureMeta=1;try{item.creatureSpells=creatureSpellLinks(data.html);}catch(e){console.warn('[1d20 bridge] creature metadata',key,e);}}
+                    if(type==='items'){
+                        item.itemMeta=4;item.tables=[];item.spellLinks=[];item.spellContexts={};
+                        const root=doc.querySelector('main.detail,article.detail,.detail')||doc.body;
+                        try{const artNode=root.querySelector('.detail-art');const rawArt=artNode?.querySelector('img[src]')?.getAttribute('src')||artNode?.getAttribute('src')||artNode?.getAttribute('style')?.match(/url\(\s*['"]?([^'")]+)['"]?\s*\)/i)?.[1];if(rawArt){const u=new URL(rawArt,location.origin);if(u.origin===location.origin&&u.protocol==='https:'&&!u.username&&!u.password)item.art=u.href;}}catch(_){}
+                        try{item.tags=[...root.querySelectorAll('.tag-row .tag')].map(n=>n.textContent.trim()).slice(0,20);}catch(_){}
+                        const description=referenceDescriptionRoot(doc)||root;
+                        try{item.tables=bookmarkItemTables(description);}catch(e){console.warn('[1d20 bridge] item tables',key,e);}
+                        try{for(const n of description.querySelectorAll('a[href]')){const u=new URL(n.getAttribute('href'),location.origin),m=u.pathname.match(/^\/spells\/([a-z0-9-]+)\/?$/);if(u.origin!==location.origin||!m)continue;const block=n.closest('p,li,td')||n.parentElement;(item.spellContexts[m[1]]??=[]).push(String(block?.textContent||n.textContent||'').trim().slice(0,2000));item.spellLinks.push(m[1]);if(item.spellLinks.length>=50)break;}}catch(e){console.warn('[1d20 bridge] item spell links',key,e);}
+                    }
+                    referenceMemory.set(key,item);referenceRetry.delete(key);referenceErrors.delete(key);try{localStorage.setItem(storage,JSON.stringify(item));}catch(_){}return item;
+                }catch(e){attempts.push({path,error:String(e?.message||e).slice(0,240)});}
+            }
+            const message=attempts.map(x=>x.error).join(' / ');referenceErrors.set(key,{message,attempts});referenceRetry.set(key,Date.now()+10000);console.warn('[1d20 bridge] reference failed',key,attempts);return stale;
+        })();
         referencePending.set(key,job);try{return await job;}finally{referencePending.delete(key);}
+    }
+    function exportItemReferenceDiagnostic(slug){
+        const key='items:'+slug,report={version:'28.7',slug,error:referenceErrors.get(key)||null,at:new Date().toISOString()};
+        const blob=new Blob([JSON.stringify(report,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='1d20_item_'+slug+'_debug.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
     }
     function referenceHint(node,type,slug,fallback,extra=''){
         addSheetHint(node,fallback+'\nСправочник 1d20: загрузка при наведении.');
@@ -4691,14 +4735,14 @@
             }catch(_){host.replaceChildren(el('small','','Не удалось загрузить существо. Проверьте справочник.'));const retry=el('button','tm-rb','Повторить');retry.type='button';retry.onclick=load;host.append(retry);}finally{busy=false;}
         };panel.addEventListener('toggle',()=>{try{localStorage.setItem(openKey,String(panel.open));}catch(_){}load();});if(panel.open)load();
     }
-    function mountBookmarkItemActions(entry,c,el){
+    function mountBookmarkItemActions(entry,c,el,force=false){
         if(entry.bookmarkType!=='items'||entry.itemLoaded||entry.itemLoading)return;entry.itemLoading=true;
         const host=el('div','tm-bookmark-item-rolls'),status=el('small','','Загрузка описания…');host.append(status);entry.card.append(host);
         const slug=entry.bookmarkSlug;
-        loadReference('items',slug).then(item=>{
-            if(!host.isConnected)return;if(!item){status.textContent='Описание не загружено';const retry=el('button','tm-rb','Повторить');retry.onclick=()=>{host.remove();entry.itemLoading=false;mountBookmarkItemActions(entry,c,el);};host.append(retry);return;}
-            entry.itemLoaded=true;const title=entry.card.querySelector('.tm-dashboard-card-head strong');if(title){title.textContent=item.title||title.textContent;addSheetHint(title,item.text);}const rows=bookmarkItemRolls(item.text);
-            status.textContent=rows.length?'Броски из описания · выберите нужный':'Подтверждённых формул не найдено';
+        loadReference('items',slug,force).then(item=>{
+            if(!host.isConnected)return;if(!item){status.textContent='Описание не загружено · '+referenceErrorText('items',slug);const retry=el('button','tm-rb','Повторить');retry.type='button';retry.onclick=()=>{host.remove();entry.itemLoading=false;mountBookmarkItemActions(entry,c,el,true);};const debug=el('button','tm-rb','Диагностика JSON');debug.type='button';debug.onclick=()=>exportItemReferenceDiagnostic(slug);host.append(retry,debug);return;}
+            const title=entry.card.querySelector('.tm-dashboard-card-head strong');if(title){title.textContent=item.title||title.textContent;addSheetHint(title,item.text);}const rows=bookmarkItemRolls(item.text);
+            status.textContent=rows.length?'Броски из описания · выберите нужный':'Подтверждённых формул не найдено';const desc=el('details','tm-bookmark-linked-spell');desc.append(el('summary','','Описание предмета'),el('p','',item.text));desc.lastChild.style.whiteSpace='pre-wrap';host.append(desc);
             const restrictions=bookmarkItemRestrictions(item,slug);
             mountBookmarkItemRestrictions(host,c,slug,item,el,restrictions);
             mountBookmarkChargeCounter(host,c,slug,item,el);
@@ -4718,8 +4762,8 @@
                 if(row.kind==='damage'){const combine=el('button','tm-rb','⚔ Применить с оружием');combine.type='button';addSheetHint(combine,'Только по выбору игрока. Дополнительный урон и спасбросок настраиваются отдельно.');combine.onclick=()=>openBookmarkItemCombination(getState().activeChar||c,item,slug,rows,row,()=>bookmarkItemFormula(row,calcStats(getState().activeChar||c),charges));host.append(combine);}
             }
             if(item.spellLinks?.length)for(const spell of [...new Set(item.spellLinks)])mountBookmarkLinkedSpell(host,c,item,spell,el);
-            for(const [i,table] of (item.tables||[]).entries())mountBookmarkItemTable(host,item,slug,table,i,el);
-        }).catch(()=>{status.textContent='Ошибка разбора описания';}).finally(()=>{entry.itemLoading=false;});
+            for(const [i,table] of (item.tables||[]).entries())mountBookmarkItemTable(host,item,slug,table,i,el);entry.itemLoaded=true;
+        }).catch(e=>{console.warn('[1d20 bridge] item render',slug,e);referenceErrors.set('items:'+slug,{message:String(e?.message||e),stage:'render'});status.textContent='Ошибка разбора описания · '+referenceErrorText('items',slug);const retry=el('button','tm-rb','Повторить');retry.type='button';retry.onclick=()=>{host.remove();entry.itemLoading=false;mountBookmarkItemActions(entry,c,el,true);};const debug=el('button','tm-rb','Диагностика JSON');debug.type='button';debug.onclick=()=>exportItemReferenceDiagnostic(slug);host.append(retry,debug);}).finally(()=>{entry.itemLoading=false;});
     }
     function mountNativeBookmarkLibrary(root,c,entries,el){
         const lib=readNativeBookmarks(c),key='tm_native_bookmarks_v1:'+resourceKey(c);let prefs={};try{prefs=JSON.parse(localStorage.getItem(key)||'{}')||{};}catch(_){}if(typeof prefs!=='object'||Array.isArray(prefs))prefs={};
