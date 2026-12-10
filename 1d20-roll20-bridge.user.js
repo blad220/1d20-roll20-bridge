@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      27.4
-// @description  v27.4: bookmark item attack combinations and automatic table results
+// @version      27.5
+// @description  v27.5: manual bookmark item charge tracking
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -4280,6 +4280,23 @@
         const go=el('button','Выбрать оружие');go.type='button';go.className='tm-rb';go.onclick=()=>{const selected=pick.value===''?null:saves[Number(pick.value)],m=bookmarkAttackModifier(item.title||slug,slug,formula.value.trim(),type.value,crit.checked,row.context,selected,include.checked);if(!m)return alert('Укажите корректную формулу или спасбросок.');dialog.close();chooseComposerSource(d,c,{id:m.id,temporary:m});};
         const cancel=el('button','Отмена');cancel.type='button';cancel.onclick=()=>dialog.close();dialog.append(go,cancel);dialog.addEventListener('close',()=>dialog.remove());document.body.append(dialog);dialog.showModal();
     }
+    // Bookmark resources are advisory and independent of inventory ownership.
+    function bookmarkChargeLimit(text){
+        const values=[...new Set([...String(text||'').matchAll(/(?:\bhas\s+|містить\s+|має\s+|имеет\s+|содержит\s+)(\d{1,3})\s+(?:заряд\p{L}*|charges?\b)/giu)].map(m=>Number(m[1])).filter(n=>n>=1&&n<=100))];
+        return values.length===1?values[0]:null;
+    }
+    function mountBookmarkChargeCounter(host,c,slug,item,el){
+        const max=bookmarkChargeLimit(item.text);if(max===null)return;
+        const key='tm_bookmark_resource_v1:'+resourceKey(c)+':'+slug;
+        let current=null;try{const raw=localStorage.getItem(key);if(raw!==null&&/^\d+$/.test(raw)){const n=Number(raw);if(n<=max)current=n;}}catch(_){}
+        const box=el('div','tm-bookmark-resource');box.style.cssText='display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 0';
+        const label=el('small','','🔋 Заряды предмета'),value=el('strong');value.setAttribute('aria-live','polite');
+        const set=n=>{current=Math.max(0,Math.min(max,n));try{localStorage.setItem(key,String(current));}catch(_){}refresh();};
+        const button=(name,fn)=>{const b=el('button','tm-rb',name);b.type='button';b.onclick=fn;return b;};
+        const minus=button('−',()=>set((current??max)-1)),plus=button('+',()=>set((current??max)+1)),full=button('Полностью',()=>set(max)),edit=button('✎',()=>{const raw=prompt('Оставшиеся заряды (0–'+max+')',String(current??max));if(raw===null)return;if(!/^\d+$/.test(raw.trim())||Number(raw)>max)return alert('Укажите целое число от 0 до '+max);set(Number(raw));});
+        const refresh=()=>{value.textContent=(current===null?'?':current)+' / '+max;minus.disabled=current===null||current===0;plus.disabled=current===null||current===max;};
+        box.append(label,minus,value,plus,edit,full);addSheetHint(label,'Ручной счётчик для этой закладки и персонажа. Не связан с инвентарём. Броски не расходуют заряды автоматически и не блокируются при нуле.');host.append(box);refresh();
+    }
     function mountBookmarkItemActions(entry,c,el){
         if(entry.bookmarkType!=='items'||entry.itemLoaded||entry.itemLoading)return;entry.itemLoading=true;
         const host=el('div','tm-bookmark-item-rolls'),status=el('small','','Загрузка описания…');host.append(status);entry.card.append(host);
@@ -4288,6 +4305,7 @@
             if(!host.isConnected)return;if(!item){status.textContent='Описание не загружено';const retry=el('button','tm-rb','Повторить');retry.onclick=()=>{host.remove();entry.itemLoading=false;mountBookmarkItemActions(entry,c,el);};host.append(retry);return;}
             entry.itemLoaded=true;const title=entry.card.querySelector('.tm-dashboard-card-head strong');if(title){title.textContent=item.title||title.textContent;addSheetHint(title,item.text);}const rows=bookmarkItemRolls(item.text);
             status.textContent=rows.length?'Броски из описания · выберите нужный':'Подтверждённых формул не найдено';
+            mountBookmarkChargeCounter(host,c,slug,item,el);
             const labels={damage:'🎲 Урон',heal:'❤️ Лечение',charges:'🔋 Заряды',dice:'🎲 Бросок',check:'🎯 Проверка',save:'🛡 Спасбросок'};
             for(const row of rows){
                 const stat=row.stat||SKILLS.find(a=>a[0]===row.skill)?.[2],skill=SKILLS.find(a=>a[0]===row.skill);
