@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      27.6
-// @description  v27.6: bookmark recharge rolls and manual usage limits
+// @version      27.7
+// @description  v27.7: bookmark consumables, attunement and item restrictions
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -4344,6 +4344,50 @@
             det.append(roll,input,apply);host.append(det);
         }
     }
+    // Advisory metadata only; a bookmark is not proof of inventory ownership.
+    function bookmarkItemRestrictions(item,slug){
+        const text=String(item.text||''),title=String(item.title||''),out={consumable:false,attunement:[],destruction:[],costs:[]};
+        out.consumable=/^(?:зілля|зелье|сувій|свиток|potion\b|scroll\b|spell scroll\b)/iu.test(title)||/^(?:potion-|spell-scroll(?:-|$))/.test(slug)||/(?:^|\n)\s*(?:зілля|зелье|сувій|свиток|potion|scroll)\s*[,(:]/iu.test(text);
+        for(const raw of text.split(/[\n]+|(?<=[.!?;])\s+/)){
+            const context=raw.trim();if(!context)continue;
+            if(/(?:потребує|вимагає|необхідн\p{L}*|требует|requires?)\s+(?:налаштуван\p{L}*|настройк\p{L}*|attunement\b)/iu.test(context)&&!/(?:не\s+(?:потребує|вимагає|требует)|does not require|no attunement)/iu.test(context))out.attunement.push(context);
+            if(/знищ|уничтож|руйну|разруша|destroy|crumbles|disintegrat/i.test(context)&&/заряд|charges?|предмет|item|жезл|wand|staff|посох|палиц|сувій|scroll|перетвор|превращ|turns into/i.test(context))out.destruction.push(context);
+            const re=/(?:витратити|витрачаєте|витрачаючи|витратьте|потратить|потратьте|расходуете|расходуя|spend|expend|expending|spending|costs?)\s+(\d{1,2}|один|одне|one|одного)\s+(?:із\s+|из\s+|of\s+(?:its\s+)?)?(?:заряд\p{L}*|charges?\b)/giu;
+            for(const m of context.matchAll(re)){
+                if(/^\s*(?:[-–—]|to\b|до\b|або\b|или\b|or\b)/iu.test(context.slice(m.index+m[0].length)))continue;
+                const cost=Number(m[1])||1;if(cost>=1&&cost<=100&&!out.costs.some(x=>x.cost===cost&&x.context===context))out.costs.push({cost,context});
+            }
+        }return out;
+    }
+    function mountBookmarkItemRestrictions(host,c,slug,item,el,meta){
+        const key='tm_bookmark_consumables_v1:'+resourceKey(c)+':'+slug;
+        if(meta.consumable){
+            let count=null;try{const raw=localStorage.getItem(key);if(raw!==null&&/^\d+$/.test(raw)&&Number(raw)<=9999)count=Number(raw);}catch(_){}
+            const box=el('div','tm-bookmark-resource');box.style.cssText='display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 0';
+            const label=el('small','','🧪 Расходуемый предмет'),value=el('strong'),minus=el('button','tm-rb','−'),plus=el('button','tm-rb','+'),edit=el('button','tm-rb','✎');
+            const refresh=()=>{value.textContent=count===null?'? шт.':count+' шт.';minus.disabled=count===null||count===0;plus.disabled=count===null||count>=9999;};
+            const set=n=>{count=n;try{localStorage.setItem(key,String(n));}catch(_){}refresh();};
+            for(const b of [minus,plus,edit])b.type='button';minus.onclick=()=>set(count-1);plus.onclick=()=>set(count+1);edit.onclick=()=>{const raw=prompt('Количество экземпляров (0–9999)',String(count??0));if(raw===null)return;if(!/^\d+$/.test(raw.trim())||Number(raw)>9999)return alert('Укажите целое число от 0 до 9999');set(Number(raw));};
+            addSheetHint(label,'Ручной счётчик закладки, не инвентаря. Использование и броски не списывают предмет автоматически.');box.append(label,minus,value,plus,edit);host.append(box);refresh();
+        }
+        if(meta.attunement.length){
+            const key='tm_bookmark_attunement_v1:'+resourceKey(c)+':'+slug,box=el('div','tm-bookmark-resource'),label=el('label','','🔗 Требуется настройка '),select=el('select');
+            for(const [v,t] of [['unknown','Не указано'],['yes','Настроен'],['no','Не настроен']])select.add(new Option(t,v));
+            try{const v=localStorage.getItem(key);if(['yes','no'].includes(v))select.value=v;}catch(_){}
+            select.onchange=()=>{try{localStorage.setItem(key,select.value);}catch(_){}};
+            addSheetHint(label,meta.attunement.join('\n')+'\nТолько отметка игрока; не изменяет экипировку и не блокирует действия.');label.append(select);box.append(label);host.append(box);
+        }
+        if(meta.destruction.length){
+            const det=el('details','tm-bookmark-linked-spell');det.append(el('summary','','⚠ Возможное уничтожение'));
+            for(const context of [...new Set(meta.destruction)].slice(0,8))det.append(el('p','',context));
+            host.append(det);
+        }
+        if(meta.costs.length){
+            const det=el('details','tm-bookmark-linked-spell');det.append(el('summary','','🔋 Стоимость применения'));
+            for(const row of meta.costs.slice(0,12)){const line=el('div',''),label=el('strong','',row.cost+' заряд(ов)');line.append(label,el('p','',row.context));det.append(line);}
+            host.append(det);
+        }
+    }
     function mountBookmarkItemActions(entry,c,el){
         if(entry.bookmarkType!=='items'||entry.itemLoaded||entry.itemLoading)return;entry.itemLoading=true;
         const host=el('div','tm-bookmark-item-rolls'),status=el('small','','Загрузка описания…');host.append(status);entry.card.append(host);
@@ -4352,6 +4396,8 @@
             if(!host.isConnected)return;if(!item){status.textContent='Описание не загружено';const retry=el('button','tm-rb','Повторить');retry.onclick=()=>{host.remove();entry.itemLoading=false;mountBookmarkItemActions(entry,c,el);};host.append(retry);return;}
             entry.itemLoaded=true;const title=entry.card.querySelector('.tm-dashboard-card-head strong');if(title){title.textContent=item.title||title.textContent;addSheetHint(title,item.text);}const rows=bookmarkItemRolls(item.text);
             status.textContent=rows.length?'Броски из описания · выберите нужный':'Подтверждённых формул не найдено';
+            const restrictions=bookmarkItemRestrictions(item,slug);
+            mountBookmarkItemRestrictions(host,c,slug,item,el,restrictions);
             mountBookmarkChargeCounter(host,c,slug,item,el);
             mountBookmarkUseCounters(host,c,slug,item,el);
             const labels={damage:'🎲 Урон',heal:'❤️ Лечение',charges:'🔋 Заряды',dice:'🎲 Бросок',check:'🎯 Проверка',save:'🛡 Спасбросок'};
