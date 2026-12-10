@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      27.3
-// @description  v27.3: item spell parameters, saved modes and random tables
+// @version      27.4
+// @description  v27.4: bookmark item attack combinations and automatic table results
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -1157,7 +1157,7 @@
         let c=getState().activeChar;if(Array.isArray(c))c=c[0];if(!c)return;
         updateCombatUI(['journal',c]);
     }
-    GM_addValueChangeListener('tm_journal_signal',(key,old,value)=>{const host=document.querySelector('#tm-combat-journal');if(host)refreshJournalResults(host,value?.id||null);});
+    GM_addValueChangeListener('tm_journal_signal',(key,old,value)=>{const host=document.querySelector('#tm-combat-journal');if(host)refreshJournalResults(host,value?.id||null);for(const table of document.querySelectorAll('.tm-bookmark-linked-spell'))table.tmRefreshTableResult?.();});
     GM_addValueChangeListener('tm_roll20_heartbeat_v1',refreshBridgeStatus);
     setInterval(()=>{const host=document.querySelector('#tm-combat-journal');if(host)refreshJournalResults(host,null,true);refreshBridgeStatus();},2000);
     // Explicit player-controlled counts, independent of number of attack/damage rolls.
@@ -3934,7 +3934,7 @@
     }
     function openAttackComposer(c,card,preset={}){
         const ctx=attackContext(c,card);if(!ctx)return;
-        const st=calcStats(c),registry=attackModifierRegistry(c,ctx,st).map(m=>({...m,referenceKey:m.id===preset.id?preset.sourceKey||'':(Object.entries(readComposerLinks(c)).filter(([k,ids])=>ids.includes(m.id)&&!k.startsWith('gear-mode:')).length===1?Object.entries(readComposerLinks(c)).find(([k,ids])=>ids.includes(m.id)&&!k.startsWith('gear-mode:'))[0]:'')})),sourceFields=Object.create(null);
+        const st=calcStats(c),registry=[...attackModifierRegistry(c,ctx,st),...(preset.temporary?[preset.temporary]:[])].map(m=>({...m,referenceKey:m.id===preset.id?preset.sourceKey||'':(Object.entries(readComposerLinks(c)).filter(([k,ids])=>ids.includes(m.id)&&!k.startsWith('gear-mode:')).length===1?Object.entries(readComposerLinks(c)).find(([k,ids])=>ids.includes(m.id)&&!k.startsWith('gear-mode:'))[0]:'')})),sourceFields=Object.create(null);
         if(preset.id&&!registry.some(m=>m.id===preset.id)){alert('Модификатор недоступен для выбранного источника атаки.');return;}
         const d=document.createElement('dialog');d.style.cssText='width:min(460px,94vw);max-height:85vh;overflow:auto;background:#24232d;color:#eee;border:1px solid #76678d;border-radius:12px;padding:14px';
         const el=(tag,t)=>{const n=document.createElement(tag);if(t!==undefined)n.textContent=t;return n;};
@@ -4052,7 +4052,7 @@
         return [...d.querySelectorAll('.tm-weapon-card')].filter(card=>card.matches('.tm-granted-card,.tm-unarmed-card')||card.querySelector(':scope > .tm-weapon-actions [data-weapon-roll=attack]'));
     }
     function chooseComposerSource(d,c,preset){
-        const st=calcStats(c),sources=composerSourceCards(d).map(card=>({card,ctx:attackContext(c,card)})).filter(x=>x.ctx&&attackModifierRegistry(c,x.ctx,st).some(m=>m.id===preset.id));
+        const st=calcStats(c),sources=composerSourceCards(d).map(card=>({card,ctx:attackContext(c,card)})).filter(x=>x.ctx&&(preset.temporary?.id===preset.id||attackModifierRegistry(c,x.ctx,st).some(m=>m.id===preset.id)));
         if(!sources.length){alert('Нет доступных источников атаки. Проверьте экипировку и особенности персонажа.');return;}
         const dialog=document.createElement('dialog');dialog.style.cssText='width:min(500px,94vw);max-height:85vh;overflow:auto;background:#24232d;color:#eee;border:1px solid #76678d;border-radius:10px;padding:16px';
         const title=document.createElement('h3');title.textContent='Выберите источник атаки';dialog.append(title);
@@ -4220,9 +4220,9 @@
     }
     function mountBookmarkItemTable(host,item,slug,table,index,el){
         const det=el('details','tm-bookmark-linked-spell'),summary=el('summary','','🎲 '+table.title+' · '+table.formula);det.append(summary);
-        const b=el('button','tm-rb','Бросить '+table.formula);b.type='button';b.onclick=()=>{const old=journalContext;journalContext={name:item.title+' · '+table.title,groupName:item.title,groupKey:'bookmark-item:'+slug+':table:'+index,phase:'roll',record:true};try{pushRoll('&{template:default} {{name='+safeRollText(item.title)+'}} {{Результат=[['+table.formula+']]}}'+spellChatField('Таблица',table.title),item.title+' · '+table.title,'check');}finally{journalContext=old;}};det.append(b);
+        let pendingId='';const groupKey='bookmark-item:'+slug+':table:'+index;const b=el('button','tm-rb','Бросить '+table.formula);b.type='button';b.onclick=()=>{const old=journalContext,c=getState().activeChar;if(!c)return;const before=new Set(journalRows(journalKey(c)).map(x=>x.id));journalContext={name:item.title+' · '+table.title,groupName:item.title,groupKey,phase:'roll',record:true};try{const sent=pushRoll('&{template:default} {{name='+safeRollText(item.title)+'}} {{Результат=[['+table.formula+']]}}'+spellChatField('Таблица',table.title),item.title+' · '+table.title,'check');if(sent){const row=journalRows(journalKey(c)).filter(x=>!before.has(x.id)&&x.groupKey===groupKey).at(-1);if(row){pendingId=row.id;input.value='';input.oninput();det.tmRefreshTableResult();}}}finally{journalContext=old;}};det.append(b);
         for(const row of table.rows){const line=el('small','',(row.low===row.high?row.low:row.low+'–'+row.high)+' · '+row.text);line.style.display='block';det.append(line);}
-        const input=el('input');input.type='number';input.min='1';input.max=table.formula.slice(2);input.placeholder='Результат Roll20';input.setAttribute('aria-label','Результат броска таблицы');const result=el('small');input.oninput=()=>{const n=Number(input.value),row=table.rows.find(r=>Number.isInteger(n)&&r.low<=n&&r.high>=n);result.textContent=row?row.text:'';};const send=el('button','tm-rb','Отправить эффект в чат');send.type='button';send.onclick=()=>{if(result.textContent)sendReferenceDescription(item.title,result.textContent);};det.append(input,result,send);host.append(det);
+        const input=el('input');input.type='number';input.min='1';input.max=table.formula.slice(2);input.placeholder='Результат Roll20';input.setAttribute('aria-label','Результат броска таблицы');const result=el('small');input.oninput=()=>{const n=Number(input.value),row=table.rows.find(r=>Number.isInteger(n)&&r.low<=n&&r.high>=n);result.textContent=row?row.text:'';};const send=el('button','tm-rb','Отправить эффект в чат');send.type='button';send.onclick=()=>{if(result.textContent)sendReferenceDescription(item.title,result.textContent);};det.append(input,result,send);host.append(det);det.tmRefreshTableResult=()=>{if(!pendingId)return;const values=GM_getValue('tm_journal_result:'+pendingId,{})||{},raw=values[0];if(raw==null||String(raw).trim()==='')return;const n=Number(raw);if(Number.isInteger(n)&&n>=1&&n<=Number(input.max)){input.value=String(n);input.oninput();pendingId='';}};
     }
     function mountBookmarkLinkedSpell(host,c,item,slug,el){
         const det=el('details','tm-bookmark-linked-spell'),summary=el('summary','','🔮 '+(spellInfo(slug).name||slug.replace(/-/g,' ')));det.append(summary);host.append(det);
@@ -4254,6 +4254,32 @@
             }catch(_){status.textContent='Не удалось загрузить заклинание';}finally{busy=false;}
         });
     }
+    function bookmarkDamageType(context){
+        const types=[['poison',/отру[йт]|яд|poison/i],['fire',/вогн|огнен|fire/i],['cold',/холод|cold/i],['acid',/кислот|acid/i],['lightning',/блискав|молни|lightning/i],['necrotic',/некрот|necrotic/i],['radiant',/випромін|излучен|radiant/i],['psychic',/психіч|психич|psychic/i],['force',/силов|force damage/i],['thunder',/гром|грім|thunder/i],['piercing',/колюч|piercing/i],['slashing',/рубля|рубящ|slashing/i],['bludgeoning',/дроб|bludgeoning/i]];
+        const found=types.filter(([,re])=>re.test(context));return found.length===1?DAMAGE_TYPES[found[0][0]]:'По выбору игрока';
+    }
+    function bookmarkAttackModifier(name,slug,formula,type,crit,note,save,includeDamage=true){
+        if(includeDamage&&!safeRollFormula(formula))return null;
+        const operations=[];if(includeDamage)operations.push({kind:'damage',formula,type,crit:!!crit});
+        if(save&&validStat(save.stat)&&Number.isInteger(save.dc)&&save.dc>=1&&save.dc<=40)operations.push({kind:'save',stat:save.stat,dc:save.dc,effect:save.context||''});
+        if(!operations.length)return null;
+        return {id:'bookmark-item-'+slug,name:String(name).slice(0,100),note:String(note).slice(0,600),operations};
+    }
+    function openBookmarkItemCombination(c,item,slug,rows,row,getFormula){
+        const d=document.getElementById('tm-d');if(!d)return;
+        const dialog=document.createElement('dialog');dialog.style.cssText='width:min(460px,94vw);max-height:85vh;overflow:auto;background:#24232d;color:#eee;border:1px solid #76678d;border-radius:10px;padding:16px;';const el=(tag,t)=>{const n=document.createElement(tag);if(t!==undefined)n.textContent=t;return n;};
+        const field=(label,node)=>{const l=el('label',label+' ');l.style.cssText='display:flex;gap:6px;align-items:center;justify-content:space-between;margin:8px 0;flex-wrap:wrap';l.append(node);dialog.append(l);};
+        dialog.append(el('h3',item.title||slug),el('small','Выберите только эффект, который действительно применяется к атаке. Самостоятельный урон и урон после спасброска не становятся частью попадания автоматически.'));
+        const text=el('p',row.context);text.style.whiteSpace='pre-wrap';dialog.append(text);
+        const formula=el('input');formula.value=getFormula()||'';field('Формула доп. урона',formula);
+        const type=el('select');for(const t of ['По выбору игрока','weapon',...Object.values(DAMAGE_TYPES)])type.add(new Option(t==='weapon'?'Тип оружия':t,t));type.value=bookmarkDamageType(row.context);field('Тип урона',type);
+        const include=el('input');include.type='checkbox';include.checked=true;field('Добавить к урону атаки',include);
+        const crit=el('input');crit.type='checkbox';crit.checked=false;field('Удвоить кости при крите (если положено)',crit);
+        const saves=rows.filter(x=>x.kind==='save'&&validStat(x.stat)&&Number.isInteger(x.dc)),pick=el('select');pick.add(new Option('Не добавлять',''));saves.forEach((x,i)=>pick.add(new Option(STATS[x.stat]+' · Сл '+x.dc+' · '+x.context.slice(0,85),String(i))));field('Спасбросок цели (отдельно)',pick);
+        const average=el('small');const refresh=()=>{const a=spellFormulaAverage(formula.value);average.textContent=a===null?'Среднее недоступно':'Средний дополнительный урон: '+a;};formula.oninput=refresh;refresh();dialog.append(average);
+        const go=el('button','Выбрать оружие');go.type='button';go.className='tm-rb';go.onclick=()=>{const selected=pick.value===''?null:saves[Number(pick.value)],m=bookmarkAttackModifier(item.title||slug,slug,formula.value.trim(),type.value,crit.checked,row.context,selected,include.checked);if(!m)return alert('Укажите корректную формулу или спасбросок.');dialog.close();chooseComposerSource(d,c,{id:m.id,temporary:m});};
+        const cancel=el('button','Отмена');cancel.type='button';cancel.onclick=()=>dialog.close();dialog.append(go,cancel);dialog.addEventListener('close',()=>dialog.remove());document.body.append(dialog);dialog.showModal();
+    }
     function mountBookmarkItemActions(entry,c,el){
         if(entry.bookmarkType!=='items'||entry.itemLoaded||entry.itemLoading)return;entry.itemLoading=true;
         const host=el('div','tm-bookmark-item-rolls'),status=el('small','','Загрузка описания…');host.append(status);entry.card.append(host);
@@ -4274,6 +4300,7 @@
                     if(row.manual&&!row.scale){const raw=prompt('Уточните итоговую формулу с учётом уровня, зарядов и условий:\n'+row.context,formula);if(raw===null)return;formula=safeRollFormula(raw.trim());if(!formula)return alert('Некорректная формула');}
                     if(!formula)return;const name=item.title||slug,label={damage:'Урон',heal:'Лечение',charges:'Заряды',dice:'Результат',check:'Проверка',save:'Спасбросок'}[row.kind];const previous=journalContext;journalContext={name:name+' · '+label,groupName:name,groupKey:'bookmark-item:'+slug,phase:row.kind==='heal'?'damage':row.kind,record:true};try{pushRoll('&{template:default} {{name='+safeRollText(name)+'}} {{'+label+'=[['+formula+']]}}'+spellChatField('Сл',row.dc)+spellChatField('Условие',detail,650),name+' · '+label,row.kind==='heal'?'heal':row.kind==='damage'?'damage':row.kind==='save'?'save':'check');}finally{journalContext=previous;}
                 };host.append(b);
+                if(row.kind==='damage'){const combine=el('button','tm-rb','⚔ Применить с оружием');combine.type='button';addSheetHint(combine,'Только по выбору игрока. Дополнительный урон и спасбросок настраиваются отдельно.');combine.onclick=()=>openBookmarkItemCombination(getState().activeChar||c,item,slug,rows,row,()=>bookmarkItemFormula(row,calcStats(getState().activeChar||c),charges));host.append(combine);}
             }
             if(item.spellLinks?.length)for(const spell of [...new Set(item.spellLinks)])mountBookmarkLinkedSpell(host,c,item,spell,el);
             for(const [i,table] of (item.tables||[]).entries())mountBookmarkItemTable(host,item,slug,table,i,el);
