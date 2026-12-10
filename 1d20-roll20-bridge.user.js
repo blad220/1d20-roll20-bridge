@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      28.0
-// @description  v28.0: creature bookmark stat blocks and independent rolls
+// @version      28.1
+// @description  v28.1: creature actions and independent attack and damage rolls
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -4409,6 +4409,52 @@
         root.querySelectorAll('p,h1,h2,h3,h4,li,tr,br,.def-cell,.stat').forEach(n=>n.append(doc.createTextNode('\n')));
         return (details.join('\n')+'\n'+root.textContent).replace(/[ \t]+/g,' ').replace(/\n[ \t]+/g,'\n').replace(/\n{3,}/g,'\n\n').trim().slice(0,30000);
     }
+    function bookmarkCreatureActions(text){
+        const groups={traits:/^(?:Traits|Особливості|Особенности|Риси)$/iu,action:/^(?:Actions|Дії|Действия)$/iu,bonus:/^(?:Bonus Actions|Бонусні дії|Бонусные действия)$/iu,reaction:/^(?:Reactions|Реакції|Реакции)$/iu,legendary:/^(?:Legendary Actions|Легендарні дії|Легендарные действия)$/iu};
+        const out=[];let section='',row=null;
+        for(const raw of String(text||'').split(/\n+/)){
+            const line=raw.trim();if(!line)continue;
+            const group=Object.keys(groups).find(k=>groups[k].test(line.replace(/:$/,'')));
+            if(group){section=group;row=null;continue;}if(!section)continue;
+            const m=line.match(/^([^.!?]{2,100})\.\s*(.*)$/u);
+            if(m&&!/^(?:Hit|Попадание|Влучання|Влучення|Miss|Промах|Success|Failure|Успіх|Провал|Успех|Невдача)$/iu.test(m[1])){
+                row={name:m[1],text:m[2],section};out.push(row);
+            }else if(row)row.text+=(row.text?' ':'')+line;
+        }
+        return out.slice(0,80).map(row=>{
+            const t=row.text.replace(/[−–]/g,'-');
+            const attack=t.match(/(?:attack roll|weapon attack|spell attack|кидок атаки|атака зброєю|атака заклинанням|бросок атаки|атака оружием|атака заклинанием)\s*:?\s*([+-]\d{1,2})/iu)||t.match(/([+-]\d{1,2})\s*(?:to hit|до влучання|до попадання|к попаданию|до атаки)/iu);
+            const hit=t.match(/(?:^|[.!?]\s*|\s)(?:Hit|Влучання|Влучення|Попадание)\s*[:.]\s*([\s\S]*)/iu);
+            const damageText=hit?hit[1]:!attack?t:'';
+            const damage=[];for(const m of damageText.matchAll(/\((\d{1,3}\s*[dDкКдД]\s*\d{1,3}(?:\s*[+-]\s*\d{1,3})?)\)\s*([^.!?;(),]{0,55})/gu)){
+                if(!/damage|шкод|урон/i.test(m[2]))continue;
+                const formula=m[1].replace(/\s/g,'').replace(/[DкКдД]/g,'d');if(!safeRollFormula(formula))continue;
+                damage.push({formula,context:m[2].trim(),type:bookmarkDamageType(m[2])});
+            }
+            const range=t.match(/(?:reach|range|досяжність|дальність|дистанція|досягаемость|дальность)\s*:?\s*\d+(?:\s*\/\s*\d+)?\s*(?:ft\.?|feet|фут\p{L}*|фт\.?)/iu)?.[0]||'';
+            const saves=bookmarkItemRolls(row.text).filter(x=>x.kind==='save'&&validStat(x.stat)&&Number.isInteger(x.dc));
+            return {...row,attack:attack?Number(attack[1]):null,damage,range,saves};
+        });
+    }
+    function mountBookmarkCreatureActions(host,item,slug,mode,el){
+        const rows=bookmarkCreatureActions(item.text);if(!rows.length){host.append(el('small','','Разделы действий не распознаны; используйте полное описание.'));return;}
+        const sections={traits:'Особенности',action:'Действия',bonus:'Бонусные действия',reaction:'Реакции',legendary:'Легендарные действия'};
+        for(const [kind,label] of Object.entries(sections)){
+            const list=rows.filter(x=>x.section===kind);if(!list.length)continue;
+            const group=el('details','tm-bookmark-linked-spell');group.append(el('summary','',label+' · '+list.length));host.append(group);
+            for(const [index,row] of list.entries()){
+                const card=el('div','tm-bookmark-item-rolls');card.style.cssText='border-top:1px solid #7775;padding:6px 0';
+                const title=el('strong','',row.name);addSheetHint(title,row.text);card.append(title);if(row.range)card.append(el('small','',row.range));
+                const send=(phase,fields)=>{const old=journalContext;const name=item.title+' · '+row.name; journalContext={name,groupName:name,groupKey:'bookmark-creature:'+slug+':'+kind+':'+index,phase,record:true,activation:''};try{return pushRoll('&{template:default} {{name='+chatSpellText(name,150)+'}}'+fields,name,phase==='hit'?'attack':phase==='damage'?'damage':phase==='save'?'save':'feature');}finally{journalContext=old;}};
+                const button=(label,fn,hint)=>{const b=el('button','tm-rb',label);b.type='button';b.onclick=fn;if(hint)addSheetHint(b,hint);card.append(b);};
+                if(row.attack!==null)button('🎯 Попадание · '+fmt(row.attack),()=>send('hit',' {{Попадание=[['+checkDice(mode.value,false)+fmt(row.attack)+']]}}'+spellChatField('Расчёт','Бонус атаки существа '+fmt(row.attack))+spellChatField('Дистанция',row.range)),row.text);
+                for(const d of row.damage){const avg=spellFormulaAverage(d.formula);button('🎲 Урон · '+d.formula+(avg===null?'':' · ≈ '+Number(avg.toFixed(1))),()=>send('damage',' {{Урон=[['+d.formula+']]}}'+spellChatField('Тип урона',d.type)+spellChatField('Условие',d.context)),row.text);}
+                for(const save of row.saves)button('🛡 '+STATS[save.stat]+' · Сл '+save.dc,()=>send('save',spellChatField('Спасбросок цели',STATS[save.stat]+' · Сл '+save.dc)+spellChatField('Условие',save.context,800)),save.context);
+                const det=el('details','tm-bookmark-linked-spell');det.append(el('summary','','Описание'),el('p','',row.text));card.append(det);
+                button('Описание в чат',()=>sendReferenceDescription(item.title+' · '+row.name,row.text));group.append(card);
+            }
+        }
+    }
     function mountBookmarkCreature(entry,c,el){
         if(!bookmarkCreatureType(entry.bookmarkType)||entry.creatureMounted)return;entry.creatureMounted=true;
         const panel=el('details','tm-bookmark-linked-spell'),summary=el('summary','','🐉 Характеристики и броски'),host=el('div','tm-bookmark-item-rolls');panel.append(summary,host);entry.card.append(panel);
@@ -4430,6 +4476,7 @@
                 for(const [k,v] of Object.entries(stats)){roll(STATS[k]+' ('+v.score+')',v.mod,'check');}
                 for(const [k,v] of Object.entries(saves))roll('Спасбросок · '+STATS[k],v,'save');
                 if(!Object.keys(stats).length)host.append(el('small','','Характеристики не распознаны. Броски не подставляются автоматически.'));
+                mountBookmarkCreatureActions(host,item,entry.bookmarkSlug,mode,el);
                 const description=el('details','tm-bookmark-linked-spell');description.append(el('summary','','Полное описание'),el('p','',item.text));description.lastChild.style.whiteSpace='pre-wrap';host.append(description);
                 const send=el('button','tm-rb','Описание существа в чат');send.type='button';send.onclick=()=>sendReferenceDescription(item.title,item.text);host.append(send);loaded=true;
             }catch(_){host.replaceChildren(el('small','','Не удалось загрузить существо. Проверьте справочник.'));const retry=el('button','tm-rb','Повторить');retry.type='button';retry.onclick=load;host.append(retry);}finally{busy=false;}
