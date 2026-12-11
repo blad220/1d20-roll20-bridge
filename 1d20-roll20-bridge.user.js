@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      29.20
-// @description  v29.20: individual journal die rerolls with verified totals
+// @version      29.21
+// @description  v29.21: linked Roll20 reroll results with explicit player confirmation
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -1234,6 +1234,12 @@
         for(const change of changes){const i=change.index,v=change.value;if(!Number.isInteger(i)||!next[i]||seen.has(i)||!Number.isInteger(v)||v<1||v>next[i].sides)return null;seen.add(i);sum+=(v-next[i].value)*next[i].sign;next[i].value=v;}
         return {cells:next,total:sum};
     }
+    function linkedJournalRerollChanges(plan,prior,indices,formulas,values){
+        if(!Array.isArray(indices)||!indices.length||!Array.isArray(formulas)||formulas.length!==indices.length)return null;
+        const changes=[...prior],seen=new Set(prior.map(x=>x.index));
+        for(let j=0;j<indices.length;j++){const index=indices[j],cell=plan.cells[index],raw=values[j];if(!Number.isInteger(index)||!cell||seen.has(index)||String(formulas[j]).replace(/\s+/g,'').toLowerCase()!=='1d'+cell.sides||!/^\d+$/.test(String(raw)))return null;const value=Number(raw);if(!Number.isInteger(value)||value<1||value>cell.sides)return null;seen.add(index);changes.push({index,value});}
+        return changes;
+    }
     function mountJournalReroll(line,c,k,row,i,formula,host){
         const el=(tag,t)=>{const n=document.createElement(tag);if(t!==undefined)n.textContent=t;return n;};
         const button=el('button','↻ Кости');button.type='button';button.className='tm-rb';line.append(button);
@@ -1255,13 +1261,24 @@
             panel.append(make('Бросить выбранные в Roll20',()=>{
                 if(!selected.size)return;const latest=getState().activeChar;if(!latest||journalKey(latest)!==k)return;
                 let cmd='&{template:default} {{name=Переброс — '+safeRollText(row.name)+'}}';for(const index of selected)cmd+=' {{Кость '+(index+1)+'=[[1d'+plan.cells[index].sides+']]}}';
-                const old=journalContext;journalContext={name:'Переброс костей',groupName:row.groupName||row.name,explicitGroup:row.groupId||row.id,round:row.round,phase:'extra',record:true};try{pushRoll(cmd,'Переброс костей','check');}finally{journalContext=old;}
+                const old=journalContext;journalContext={name:'Переброс костей',groupName:row.groupName||row.name,explicitGroup:row.groupId||row.id,round:row.round,phase:'extra',record:true,rerollSource:{id:row.id,formulaIndex:i,indices:[...selected]}};try{pushRoll(cmd,'Переброс костей','check');}finally{journalContext=old;}
+            }),make('Применить из Roll20',()=>{
+                const rows=journalRows(k),latest=rows.find(x=>x.id===row.id);
+                if(!latest||JSON.stringify(latest.rerolls?.[i]||[])!==JSON.stringify(prior)||String(latest.overrides?.[i])!==String(fresh.overrides?.[i]))return alert('Запись изменилась. Откройте заново.');
+                const candidates=rows.filter(x=>x.rerollSource?.id===row.id&&x.rerollSource.formulaIndex===i&&battleOf(x)===battleOf(row)).reverse();
+                const source=candidates[0];if(!source)return alert('Сначала отправьте переброс в Roll20.');
+                const values=GM_getValue('tm_journal_result:'+source.id,{})||{},indices=source.rerollSource.indices;
+                const changes=linkedJournalRerollChanges(plan,prior,indices,source.formulas,values);
+                if(!changes)return alert('Последний переброс ещё не подтверждён или кости уже изменены.');
+                const next=journalRerollPlan(formula,dice,total,changes);if(!next)return alert('Недопустимый результат.');
+                if(!confirm('Применить подтверждённый переброс? '+plan.total+' → '+next.total))return;
+                journalWrite(k,rows.map(x=>x.id===row.id?{...x,rerolls:{...x.rerolls,[i]:changes},overrides:{...x.overrides,[i]:String(next.total)}}:x));mountJournal(host,c);
             }),make('Внести результаты',()=>{
                 if(!selected.size)return;const changes=[...prior];for(const index of selected){const v=prompt('Новый результат d'+plan.cells[index].sides+' для кости '+(index+1),'');if(v===null)return;if(!/^\d+$/.test(v.trim()))return alert('Введите число.');changes.push({index,value:Number(v)});}
                 const next=journalRerollPlan(formula,dice,total,changes);if(!next)return alert('Недопустимый результат.');
                 const rows=journalRows(k),latest=rows.find(x=>x.id===row.id);if(!latest||JSON.stringify(latest.rerolls?.[i]||[])!==JSON.stringify(prior)||String(latest.overrides?.[i])!==String(fresh.overrides?.[i]))return alert('Запись изменилась. Откройте заново.');
                 journalWrite(k,rows.map(x=>x.id===row.id?{...x,rerolls:{...x.rerolls,[i]:changes},overrides:{...x.overrides,[i]:String(next.total)}}:x));mountJournal(host,c);
-            }),make('Отменить перебросы',()=>{const rows=journalRows(k),latest=rows.find(x=>x.id===row.id);if(!latest||!latest.rerolls?.[i]?.length||!confirm('Вернуть исходный результат Roll20?'))return;const rerolls={...latest.rerolls},overrides={...latest.overrides};delete rerolls[i];delete overrides[i];journalWrite(k,rows.map(x=>x.id===row.id?{...x,rerolls,overrides}:x));mountJournal(host,c);}),el('small','Новые результаты внесите из Roll20. Ресурсы и допустимость переброса контролирует игрок.'));
+            }),make('Отменить перебросы',()=>{const rows=journalRows(k),latest=rows.find(x=>x.id===row.id);if(!latest||!latest.rerolls?.[i]?.length||!confirm('Вернуть исходный результат Roll20?'))return;const rerolls={...latest.rerolls},overrides={...latest.overrides};delete rerolls[i];delete overrides[i];journalWrite(k,rows.map(x=>x.id===row.id?{...x,rerolls,overrides}:x));mountJournal(host,c);}),el('small','Примените подтверждённый результат Roll20 или внесите его вручную. Ресурсы и допустимость контролирует игрок.'));
             line.append(panel);
         };
         if(row.rerolls?.[i]?.length){const note=el('small','Переброс: '+row.rerolls[i].map(x=>'кость '+(x.index+1)+' → '+x.value).join(' · '));line.append(note);}
@@ -1359,7 +1376,7 @@
             const id=journalUUID(), tagged=tagJournalRolls(cmd,id);attemptId=id;clipboardCommand=tagged.command;
             if(tagged.command.length>4000)throw Error('Команда с метками журнала превышает лимит. Используйте компактный режим.');
             if(c&&!context.skip&&(tagged.formulas.length||context.duration||context.record)){
-                const row={id,name:context.name||cmd.match(/\{\{name=([^}]+)\}\}/)?.[1]||String(toastTxt||'Применение'),round:context.round||readEffects(c).round,turn:readTurn(c).turn,duration:context.duration||0,groupKey:context.groupKey||'',groupName:context.groupName||'',phase:context.phase||'',activation:context.activation||(chatFields(cmd)||[]).find(r=>r.key==='Действие')?.value||'',concentration:!!context.concentration,durationText:context.durationText||'',explicitGroup:context.explicitGroup||'',effectSource:context.effectSource||'',formulas:tagged.formulas,rollLabels:tagged.labels,ts:Date.now(),note:'',modifiers:Array.isArray(context.modifiers)?context.modifiers.slice(0,40):[],calculation:(chatFields(cmd)||[]).filter(r=>['Расчёт','Формула броска','Переменные','Компоненты','Бонус экипировки'].includes(r.key)).map(r=>r.key+': '+r.value).slice(0,10)};
+                const row={id,name:context.name||cmd.match(/\{\{name=([^}]+)\}\}/)?.[1]||String(toastTxt||'Применение'),round:context.round||readEffects(c).round,turn:readTurn(c).turn,duration:context.duration||0,groupKey:context.groupKey||'',groupName:context.groupName||'',phase:context.phase||'',activation:context.activation||(chatFields(cmd)||[]).find(r=>r.key==='Действие')?.value||'',concentration:!!context.concentration,durationText:context.durationText||'',explicitGroup:context.explicitGroup||'',effectSource:context.effectSource||'',rerollSource:context.rerollSource||null,formulas:tagged.formulas,rollLabels:tagged.labels,ts:Date.now(),note:'',modifiers:Array.isArray(context.modifiers)?context.modifiers.slice(0,40):[],calculation:(chatFields(cmd)||[]).filter(r=>['Расчёт','Формула броска','Переменные','Компоненты','Бонус экипировки'].includes(r.key)).map(r=>r.key+': '+r.value).slice(0,10)};
                 journalRecord(c,row);recordedId=id;if(tagged.formulas.length)GM_setValue('tm_journal_expected:'+id,{formulas:tagged.formulas});
             }
             GM_setValue('1d20_roll_payload', { id, ts: Date.now(), command: tagged.command });
