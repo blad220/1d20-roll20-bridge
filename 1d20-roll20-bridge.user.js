@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      29.25
-// @description  v29.25: unified journal dice ability registry and selection preview
+// @version      29.26
+// @description  v29.26: verified alternate weapon dice sets for Savage Attacker
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -1332,6 +1332,45 @@
     return selected.size>advice.limit||[...selected].some(i=>!advice.indices.includes(i));
 }
 
+    function journalWeaponDiceIndices(formula,baseDice,cells){
+    const m=/^(\d+)d(\d+)$/i.exec(String(baseDice).replace(/\s+/g,''));
+    if(!m)return [];
+    const count=Number(m[1]),sides=Number(m[2]),first=/^(\d+)d(\d+)(?=[+-]|$)/i.exec(String(formula).replace(/\s+/g,''));
+    if(!first||Number(first[1])!==count||Number(first[2])!==sides||count<1||count>100||cells.length<count)return [];
+    return Array.from({length:count},(_,i)=>i).every(i=>cells[i].sides===sides&&cells[i].sign===1&&!cells[i].dropped)?Array.from({length:count},(_,i)=>i):[];
+}
+    function mountJournalAlternative(block,advice,c,k,row,i,formula,plan,prior,dice,total,host,make,el){
+        if(advice.id!=='savage')return;
+        const indices=journalWeaponDiceIndices(formula,row.weaponDice?.[i],plan.cells);
+        if(!indices.length){block.append(el('small','Для сравнения необходим новый бросок с подтверждёнными базовыми костями оружия.'));return;}
+        if(prior.length){block.append(el('small','Сначала отмените предыдущие изменения этого броска.'));return;}
+        const current=()=>journalRows(k).find(x=>x.id===row.id);
+        const unchanged=()=>{const x=current();return x&&!x.rerolls?.[i]?.length&&x.overrides?.[i]===undefined&&x.formulas?.[i]===formula;};
+        block.append(make('Бросить второй набор в Roll20',()=>{
+            const latest=getState().activeChar;if(!latest||journalKey(latest)!==k||!unchanged())return alert('Исходная запись изменилась.');
+            let cmd='&{template:default} {{name=Savage Attacker — '+safeRollText(row.name)+'}}';
+            for(const index of indices)cmd+=' {{Кость '+(index+1)+'=[[1d'+plan.cells[index].sides+']]}}';
+            const old=journalContext;journalContext={name:'Savage Attacker · второй набор',groupName:row.groupName||row.name,explicitGroup:row.groupId||row.id,round:row.round,phase:'extra',record:true,alternativeSource:{id:row.id,formulaIndex:i,indices}};
+            try{pushRoll(cmd,'Savage Attacker','check');}finally{journalContext=old;}
+        }));
+        const comparison=el('div');
+        block.append(make('Сравнить наборы',()=>{
+            if(!unchanged())return alert('Исходная запись изменилась.');
+            const source=journalRows(k).filter(x=>x.alternativeSource?.id===row.id&&x.alternativeSource.formulaIndex===i&&battleOf(x)===battleOf(row)).at(-1);
+            if(!source)return alert('Сначала бросьте второй набор.');
+            if(JSON.stringify(source.alternativeSource.indices)!==JSON.stringify(indices))return alert('Набор костей не совпадает.');
+            const changes=linkedJournalRerollChanges(plan,[],indices,source.formulas,GM_getValue('tm_journal_result:'+source.id,{})||{});
+            const next=changes&&journalRerollPlan(formula,dice,total,changes);if(!next)return alert('Второй набор ещё не подтверждён.');
+            comparison.replaceChildren(el('div','Исходный набор: '+indices.map(j=>plan.cells[j].value).join(' + ')+' · итог '+plan.total),el('div','Второй набор: '+changes.map(x=>x.value).join(' + ')+' · итог '+next.total),
+                make('Оставить исходный',()=>{comparison.replaceChildren(el('small','Исходный результат сохранён.'));}),
+                make('Применить второй',()=>{
+                    if(!unchanged())return alert('Исходная запись изменилась.');
+                    if(!confirm('Применить весь второй набор? '+plan.total+' → '+next.total))return;
+                    const rows=journalRows(k);
+                    journalWrite(k,rows.map(x=>x.id===row.id?{...x,rerolls:{...x.rerolls,[i]:changes},overrides:{...x.overrides,[i]:String(next.total)}}:x));mountJournal(host,c);
+                }));
+        }),comparison);
+    }
     function mountJournalReroll(line,c,k,row,i,formula,host){
         const el=(tag,t)=>{const n=document.createElement(tag);if(t!==undefined)n.textContent=t;return n;};
         const button=el('button','↻ Кости');button.type='button';button.className='tm-rb';line.append(button);
@@ -1376,6 +1415,7 @@
                             for(const update of refreshers)update();
                         });pick.disabled=!indices.length;block.append(pick);
                     }
+                    if(advice.mode==='alternative')mountJournalAlternative(block,advice,c,k,fresh,i,formula,plan,prior,dice,total,host,make,el);
                     abilities.append(block);
                 }
                 for(const check of inputs){const old=check.onchange;check.onchange=()=>{old();for(const refresh of refreshers)refresh();};}
@@ -1499,7 +1539,7 @@
             const id=journalUUID(), tagged=tagJournalRolls(cmd,id);attemptId=id;clipboardCommand=tagged.command;
             if(tagged.command.length>4000)throw Error('Команда с метками журнала превышает лимит. Используйте компактный режим.');
             if(c&&!context.skip&&(tagged.formulas.length||context.duration||context.record)){
-                const row={id,name:context.name||cmd.match(/\{\{name=([^}]+)\}\}/)?.[1]||String(toastTxt||'Применение'),round:context.round||readEffects(c).round,turn:readTurn(c).turn,duration:context.duration||0,groupKey:context.groupKey||'',groupName:context.groupName||'',phase:context.phase||'',activation:context.activation||(chatFields(cmd)||[]).find(r=>r.key==='Действие')?.value||'',concentration:!!context.concentration,durationText:context.durationText||'',explicitGroup:context.explicitGroup||'',effectSource:context.effectSource||'',rerollSource:context.rerollSource||null,formulas:tagged.formulas,rollLabels:tagged.labels,ts:Date.now(),note:'',modifiers:Array.isArray(context.modifiers)?context.modifiers.slice(0,40):[],calculation:(chatFields(cmd)||[]).filter(r=>['Расчёт','Формула броска','Переменные','Компоненты','Бонус экипировки'].includes(r.key)).map(r=>r.key+': '+r.value).slice(0,10)};
+                const row={id,name:context.name||cmd.match(/\{\{name=([^}]+)\}\}/)?.[1]||String(toastTxt||'Применение'),round:context.round||readEffects(c).round,turn:readTurn(c).turn,duration:context.duration||0,groupKey:context.groupKey||'',groupName:context.groupName||'',phase:context.phase||'',activation:context.activation||(chatFields(cmd)||[]).find(r=>r.key==='Действие')?.value||'',concentration:!!context.concentration,durationText:context.durationText||'',explicitGroup:context.explicitGroup||'',effectSource:context.effectSource||'',rerollSource:context.rerollSource||null,alternativeSource:context.alternativeSource||null,weaponDice:context.weaponDice||null,formulas:tagged.formulas,rollLabels:tagged.labels,ts:Date.now(),note:'',modifiers:Array.isArray(context.modifiers)?context.modifiers.slice(0,40):[],calculation:(chatFields(cmd)||[]).filter(r=>['Расчёт','Формула броска','Переменные','Компоненты','Бонус экипировки'].includes(r.key)).map(r=>r.key+': '+r.value).slice(0,10)};
                 journalRecord(c,row);recordedId=id;if(tagged.formulas.length)GM_setValue('tm_journal_expected:'+id,{formulas:tagged.formulas});
             }
             GM_setValue('1d20_roll_payload', { id, ts: Date.now(), command: tagged.command });
@@ -6144,18 +6184,18 @@
                 const plan=manualDamagePlan(profile,opts,count,!!document.getElementById('tm-critical')?.checked,sneak?safeRollFormula(sneak):'',weaponPresetChoices(activeChar,weapon),offAllowed);
                 if(plan.error)return alert(plan.error);
                 const typed=typedWeaponComponents(weapon,activeChar,opts,count,plan.crits);if(typed.error)return alert(typed.error);
-                let cmd='&{template:default} {{name='+name+' — урон'+(plan.crits.size?' (крит.)':'')+'}}';
+                let cmd='&{template:default} {{name='+name+' — урон'+(plan.crits.size?' (крит.)':'')+'}}';const weaponDice={};let rollIndex=0;
                 for(const [i,rolled] of plan.formulas.entries()){
-                    const mainType=DAMAGE_TYPES[weapon.data.damageType];
+                    const mainType=DAMAGE_TYPES[weapon.data.damageType];const baseDice=opts.off&&offAllowed?profile.offDice:profile.damageDice;weaponDice[rollIndex++]=plan.crits.has(i+1)?doubleDamageDice(baseDice):baseDice;
                     cmd+=' {{Урон'+(mainType?' · '+mainType:'')+(count>1?' '+(i+1):'')+'=[['+rolled+']]}}';
-                    for(const p of typed.rows.filter(x=>x.hit===i+1))cmd+=' {{Урон '+(i+1)+'.'+(p.index+1)+' · '+chatSpellText(p.name,60)+(p.type?' · '+DAMAGE_TYPES[p.type]:'')+'=[['+p.formula+']]}}';
+                    for(const p of typed.rows.filter(x=>x.hit===i+1)){cmd+=' {{Урон '+(i+1)+'.'+(p.index+1)+' · '+chatSpellText(p.name,60)+(p.type?' · '+DAMAGE_TYPES[p.type]:'')+'=[['+p.formula+']]}}';rollIndex++;}
                 }
                 const off=opts.off&&offAllowed,parts=off?profile.offParts:profile.damageParts;cmd+=spellChatField('Расчёт',rollDetail(['Базовая кость '+(off?profile.offDice:profile.damageDice),profile.monk?'Боевые искусства':'',profile.two?'Две руки':'',...parts.map(([k,v])=>k+' '+fmt(v)),opts.extra?'Доп. урон '+opts.extra:'',sneak&&opts.sneak?'Скрытая атака '+sneak+' (попадание '+opts.sneak+')':'',...weaponPresetChoices(activeChar,weapon).filter(p=>opts.presets.includes(p.id)).map(p=>p.label+' '+p.formula),...asArray(opts.perHit).map((v,i)=>v?'Доп. урон '+(i+1)+': '+v:''),plan.crits.size?'Криты: '+[...plan.crits].join(', ')+'; удвоены кости':'']),1200);
                 if(typed.rows.length)cmd+=spellChatField('Компоненты',typed.rows.map(x=>x.name+': '+x.source+' → '+x.formula).join(' · '),600);
                 if(typed.expenses.length&&!confirm('Подтвердите применение к выбранным попаданиям и расход:\n'+typed.expenses.join('\n')))return;
                 if(typed.expenses.length)cmd+=spellChatField('Расход',typed.expenses.join(' · '),500);
                 const old=journalContext,priorTx=combatTransaction,tx={entries:typed.entries,sent:false};combatTransaction=tx;
-                journalContext={name:weapon.name+' · урон',groupName:weapon.name,groupKey:'weapon:'+weapon.eqId,phase:'damage'};try{return pushRoll(cmd,weapon.name+' · урон','damage');}finally{journalContext=old;combatTransaction=priorTx;if(tx.sent&&tx.entries.length)renderDrawer();}
+                journalContext={name:weapon.name+' · урон',groupName:weapon.name,groupKey:'weapon:'+weapon.eqId,phase:'damage',weaponDice};try{return pushRoll(cmd,weapon.name+' · урон','damage');}finally{journalContext=old;combatTransaction=priorTx;if(tx.sent&&tx.entries.length)renderDrawer();}
             }
             sendRoll(b.dataset.t, b.dataset.f, b.dataset.ex || '');
         };
