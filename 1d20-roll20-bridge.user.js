@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      29.16
-// @description  v29.16: edition-aware metamagic selection and manual resource use
+// @version      29.17
+// @description  v29.17: spell card metamagic previews
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -2268,6 +2268,40 @@
     function metamagicKey(c){return 'tm_metamagic_v1:'+resourceKey(c);}
     function metamagicClass(c){const cl=parseMulticlass(c).find(x=>x.key==='sorcerer');return cl?{...cl,edition:cl.edition||(rules2024(c)?'2024':'2014')}:null;}
     function readMetamagic(c,cl){try{return metamagicSelection(JSON.parse(localStorage.getItem(metamagicKey(c))||'[]'),cl);}catch(_){return [];}}
+    const spellMetaChoices=new Map();
+    const metaTypes=[['Кислотный',/acid|кислот/i],['Холод',/cold|холод|мороз/i],['Огненный',/fire|вогон|вогн|огнен|огонь/i],['Электрический',/lightning|блискав|електр|электр/i],['Ядовитый',/poison|отрут|ядов/i],['Громовой',/thunder|гром|грім|грому/i]];
+    function metamagicPreview(info,id,edition,target){
+        const str=v=>String(v||'').trim(),p={status:'manual',text:'Условия применения проверяет игрок.'};
+        const change=(a,b)=>({status:'preview',text:a+' → '+b});
+        const no=t=>({status:'incompatible',text:t});
+        if(id==='quickened'){const v=str(info.castTime);return /^(?:1\s*)?(?:дія|действие|action)$/i.test(v)?change(v,'1 бонусное действие'):v?no('Требуется 1 действие.'):p;}
+        if(id==='distant'){const v=str(info.range),m=/^(\d+)\s*(фут(?:ів|а|ы|ов)?|feet|foot|ft\.?)$/i.exec(v);if(m&&+m[1]>=5)return change(v,2*Number(m[1])+' '+m[2]);if(/^(дотик|касание|touch)$/i.test(v))return change(v,'30 футов');if(/^(на себе|на себя|self)$/i.test(v))return no('Не подходит для дистанции на себя.');}
+        if(id==='extended'){const v=str(info.duration),m=/^(\d+)\s*(хвилин(?:а|и|у)?|минут(?:а|ы|у)?|minutes?|годин(?:а|и|у)?|час(?:а|ов)?|hours?)(.*)$/i.exec(v);if(m&&+m[1]>=1){const factor=/годин|час|hour/i.test(m[2])?60:1,n=Math.min(1440,+m[1]*factor*2);const q=change(v,(n===1440?'24 часа':n/factor+' '+m[2])+m[3]);if(edition==='2024'&&info.concentration)q.text+='; преимущество на спасброски концентрации.';return q;}if(/миттєв|мгнов|instantaneous/i.test(v))return no('Требуется длительность от минуты.');}
+        if(id==='transmuted'){const v=str(info.damageType),hits=metaTypes.filter(t=>t[1].test(v));if(hits.length===1&&metaTypes.some(t=>t[0]===target)&&hits[0][0]!==target)return change(v,target);if(hits.length===1&&hits[0][0]===target)return no('Выберите другой тип урона.');return {...p,text:'Тип урона неизвестен, смешанный или не подтверждён. Проверьте описание.'};}
+        if(id==='subtle'){const v=str(info.components),parts=v.split(/[,;/\s]+/).filter(Boolean);if(parts.length&&parts.every(x=>/^[VSMВСМ]$/i.test(x))){const remaining=parts.filter(x=>/^[MМ]$/i.test(x));const q=change(v,remaining.join(', ')||'Без В и С');if(edition==='2024'&&remaining.length)q.text+='; М можно исключить, если без стоимости и не расходуется.';return q;}}
+        return p;
+    }
+    function mountSpellMetamagic(d,c,cache){
+        const cl=metamagicClass(c);if(!metamagicLimit(cl))return;
+        const known=readMetamagic(c,cl);if(!known.length)return;
+        for(const host of d.querySelectorAll('[data-metamagic-spell]')){
+            const slug=host.dataset.metamagicSpell,level=host.dataset.metamagicLevel===''?null:Number(host.dataset.metamagicLevel),info=spellSourceData(slug,cache).info;
+            const key=JSON.stringify([resourceKey(c),slug,host.dataset.metamagicAbility,level]),state=spellMetaChoices.get(key)||{};
+            const el=(tag,t)=>{const n=document.createElement(tag);if(t!==undefined)n.textContent=t;return n;};
+            const panel=el('details');panel.className='tm-spell-metamagic';panel.append(el('summary','Метамагия'));
+            const select=el('select');select.add(new Option('Без метамагии',''));for(const id of known)select.add(new Option(METAMAGIC_OPTIONS.find(o=>o[0]===id)[1],id));select.value=known.includes(state.id)?state.id:'';
+            const damage=el('select');for(const t of metaTypes)damage.add(new Option(t[0],t[0]));if(state.damage)damage.value=state.damage;
+            const preview=el('div');preview.style.cssText='font-size:12px;white-space:pre-wrap';
+            const spend=el('button','Потратить очки'),share=el('button','В чат');for(const b of [spend,share]){b.type='button';b.className='tm-rb';}
+            const current=()=>{const x=getState().activeChar;return x&&resourceKey(x)===resourceKey(c)?x:null;};
+            const compute=()=>metamagicPreview(info,select.value,cl.edition,damage.value),cost=()=>level===null&&select.value==='twinned'&&cl.edition==='2014'?null:metamagicCost(select.value,cl,level);
+            const draw=()=>{spellMetaChoices.set(key,{id:select.value,damage:damage.value});damage.hidden=select.value!=='transmuted';const p=compute(),n=cost(),x=current(),pool=x&&readResources(x).find(r=>r.id==='auto:sorcery');preview.textContent=select.value?('Стоимость: '+(n??'—')+' · Остаток: '+(pool?pool.max-pool.used:'—')+'\n'+p.text+'\nПредпросмотр: исходный бросок не изменён.'):'';spend.disabled=!n||!pool||pool.max-pool.used<n||p.status==='incompatible';share.disabled=!select.value||p.status==='incompatible';};
+            select.onchange=draw;damage.onchange=draw;
+            spend.onclick=()=>{const x=current(),n=cost();if(!x||!n||compute().status==='incompatible')return;const now=metamagicClass(x);if(!now||now.edition!==cl.edition||!readMetamagic(x,now).includes(select.value))return;const before=readResources(x),next=sharedFeaturePlan(before,'auto:sorcery',n);if(next&&confirm('Потратить '+n+' очков чародейства?'))try{commitManualResources(x,before,next);}catch(e){alert(e.message);}};
+            share.onclick=()=>{const p=compute(),o=METAMAGIC_OPTIONS.find(x=>x[0]===select.value);if(!current()||!o||p.status==='incompatible')return;pushRoll('&{template:default} {{name='+safeRollText(info.name||slug)+' — '+safeRollText(o[1])+'}} {{Метамагия='+safeRollText(p.text)+'}}',o[1],'info');};
+            panel.append(select,damage,preview,spend,share);host.append(panel);draw();
+        }
+    }
     function mountMetamagic(host,c){
         const cl=metamagicClass(c);if(!metamagicLimit(cl))return;
         const el=(tag,t)=>{const n=document.createElement(tag);if(t!==undefined)n.textContent=t;return n;};
@@ -3626,7 +3660,7 @@
         const structure=rows=>JSON.stringify(rows.map(({used,...r})=>r));
         if(structure(before)!==structure(after)||before.some((r,i)=>r.id==='auto:action-surge'&&r.used!==after[i].used))return false;
         const changed=after.filter((r,i)=>r.used!==before[i].used);
-        if(changed.some(r=>/^auto:(?:race|feat)-spell:/.test(r.id)||r.id==='auto:sorcery'&&d.querySelector('.tm-metamagic, .tm-flexible-casting')||slotResource(r)&&d.querySelector('.tm-flexible-casting')))return false;
+        if(changed.some(r=>/^auto:(?:race|feat)-spell:/.test(r.id)||r.id==='auto:sorcery'&&d.querySelector('.tm-metamagic, .tm-flexible-casting, .tm-spell-metamagic')||slotResource(r)&&d.querySelector('.tm-flexible-casting')))return false;
         if(!changed.length)return true;
         const host=d.querySelector('#tm-resources'),center=d.querySelector('.tm-combat-center');
         if(!host||!center)return false;
@@ -5595,7 +5629,7 @@
             '<div class="tm-spell-meta">'+meta.map(([k,v])=>'<div><small>'+esc(k)+'</small><div>'+(k==='Компоненты'?spellComponentHint(info.components,info.material):k==='При успехе'?spellHint('½ урона',v):esc(v))+'</div></div>').join('')+'</div>'+
             '<button type="button" class="tm-slot-level" data-level-slug="'+esc(slug)+'" data-base="'+(base===null?'':base)+'">'+(base===null?'Указать базовый уровень':'Уточнить базовый уровень')+'</button>'+
             '<div class="tm-spell-tabs">'+options.map(o=>'<button type="button" class="tm-slot-tab" data-key="'+esc(key)+'" data-slot-choice="'+esc(o.id)+'" aria-pressed="'+(selected?.id===o.id)+'">'+esc(o.label)+'</button>').join('')+'</div>'+
-            racialSpellResourceMarkup(activeChar,slug,lvl)+resultMarkup+
+            racialSpellResourceMarkup(activeChar,slug,lvl)+resultMarkup+'<div data-metamagic-spell="'+esc(slug)+'" data-metamagic-ability="'+esc(ability)+'" data-metamagic-level="'+esc(String(selected?.n??base??''))+'"></div>'+
             (notices?'<div class="tm-spell-notices">'+notices+'</div>':'')+
             descriptionMarkup+
             (info.candidates?.length?'<details class="tm-spell-source-rolls"><summary>Формулы из источника · '+info.candidates.length+'</summary>'+info.candidates.map(p=>'<div style="padding:6px;border-bottom:1px solid #64748b55"><button type="button" class="tm-source-roll" data-formula="'+esc(p.formula)+'" data-label="'+esc(nm)+'">🎲 '+esc(p.formula)+'</button><small style="display:block">'+esc(p.context)+'</small></div>').join('')+(info.higherRolls?.length?'<small>Усиление из источника: '+esc(info.higherRolls.join(' / '))+'</small>':'')+'</details>':'')+
@@ -5749,7 +5783,7 @@
         mountChecks(d.querySelector('#tm-checks'),activeChar);
         mountFeatures(d.querySelector('#tm-features'),activeChar);
         mountFeats(d.querySelector('#tm-feats'),activeChar);mountReferenceFeats(d.querySelector('#tm-feats'),activeChar);
-        mountSheetHints(d);mountItemReferenceHints(d,activeChar);bindSpellDescriptionHints(d);mountUnifiedCards(d);
+        mountSpellMetamagic(d,activeChar,spCache);mountSheetHints(d);mountItemReferenceHints(d,activeChar);bindSpellDescriptionHints(d);mountUnifiedCards(d);
         const baseline=calcStats(activeChar,true),finalStats=calcStats(activeChar),checks=readChecks(activeChar);
         for(const b of d.querySelectorAll('[data-check]')){const k=b.dataset.check,stat=SKILLS.find(a=>a[0]===k)?.[2]||k;if(!validStat(stat))continue;const p=checkProfile(finalStats,checks,k,stat),base=checkProfile(baseline,checks,k,stat);statDelta(b,base.bonus,p.bonus,[STATS[p.stat]+': '+finalStats.scores[p.stat]+' (мод. '+fmt(finalStats.mods[p.stat])+')','Владение: '+p.rank+' · фактический бонус '+fmt(p.proficiency),'Ручной бонус: '+fmt(checks.entries[k]?.bonus||0),'Бонус экипировки к навыку: '+fmt(SKILLS.some(a=>a[0]===k)?finalStats.gearBonuses?.[k]||0:0),'Истощение при броске: '+fmt(exhaustionPenalty(activeChar)),p.adv?'Преимущество: настройки или особенности':'',p.dis?'Помеха: настройки или особенности':'',gearSources(activeChar,eq,k),p.stat!==k?gearSources(activeChar,eq,p.stat):'']);}
         for(const b of d.querySelectorAll('[data-t][data-f]')){const k=saveStat(b.dataset.t);if(!k)continue;const base=baseline.mods[k]+(baseline.saves.has(k)?baseline.pb:0),raw=finalStats.mods[k]+(finalStats.saves.has(k)?finalStats.pb:0),ds=defenseSave(activeChar,k,'save'),total=raw+ds.bonus;statDelta(b,base,total,['Модификатор '+fmt(finalStats.mods[k])+' · Владение '+fmt(finalStats.saves.has(k)?finalStats.pb:0),'Дополнительный числовой бонус: '+fmt(ds.bonus),gearSources(activeChar,eq,k),gearSources(activeChar,eq,'saveAll'),gearSources(activeChar,eq,'save_'+k),ds.adv?'Преимущество: защита или эффекты':'',ds.dis?'Помеха: защита или эффекты':'',(effectRollBonus(activeChar)+advancedRollDice(activeChar,'rollsave'))?'Дополнительные кости: '+effectRollBonus(activeChar)+advancedRollDice(activeChar,'rollsave'):'',gearSources(activeChar,eq,'rollsave')]);const value=b.querySelector('b');if(value)value.textContent=fmt(total);if(exhaustionPenalty(activeChar))b.title+='\nИстощение при броске: '+fmt(exhaustionPenalty(activeChar));}
