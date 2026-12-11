@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      29.7
-// @description  v29.7: independent racial and feat free-cast sources
+// @version      29.8
+// @description  v29.8: shared feature resource links and manual counters
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -3123,6 +3123,46 @@
             });
         }catch(e){alert(e.message);}
     }
+    function sharedFeatureResourceKey(c){return 'tm_feature_resource_links_v1:'+resourceKey(c);}
+    function readSharedFeatureLinks(c){try{const x=JSON.parse(localStorage.getItem(sharedFeatureResourceKey(c))||'{}');return x&&typeof x==='object'&&!Array.isArray(x)?x:{};}catch(_){return {};}}
+    function suggestedFeatureResource(g,f){
+        const key=String(g.id||'').replace(/-(?:x?phb)$/,''),name=featureNormalize(f.name);
+        const table={
+            fighter:{'друге дихання':'second-wind','сплеск дій':'action-surge','незламність':'indomitable'},
+            barbarian:{'лють':'rage','ярість':'rage'},
+            monk:{'шквал ударів':'ki','терпляча оборона':'ki','крок вітру':'ki','приголомшливий удар':'ki'},
+            cleric:{'божественний канал':'cleric-channel','вигнання нежиті':'cleric-channel'},
+            paladin:{'божественний канал':'paladin-channel','накладання рук':'lay-on-hands'},
+            druid:{'дика форма':'wild-shape','дикий облик':'wild-shape'},
+            bard:{'бардівське натхнення':'inspiration','натхнення барда':'inspiration'},
+            wizard:{'арканне відновлення':'arcane-recovery','магічне відновлення':'arcane-recovery'}
+        };
+        const id=table[key]?.[name];return id?{id:'auto:'+id,cost:1}:null;
+    }
+    function sharedFeaturePlan(rows,id,delta){
+        const row=rows.find(r=>r.id===id);if(!row||!Number.isInteger(delta)||!delta)return null;
+        const used=row.used+delta;if(used<0||used>row.max)return null;
+        return rows.map(r=>r.id===id?{...r,used}:r);
+    }
+    function mountSharedFeatureResource(row,c,g,f){
+        const links=readSharedFeatureLinks(c),explicit=Object.hasOwn(links,f.id),suggestion=suggestedFeatureResource(g,f),link=explicit?links[f.id]:suggestion;
+        const pool=readResources(c),available=link&&pool.find(r=>r.id===link.id),cost=Number.isInteger(link?.cost)&&link.cost>0&&link.cost<=999?link.cost:1;
+        const el=(tag,t)=>{const n=document.createElement(tag);if(t!==undefined)n.textContent=t;return n;};
+        const panel=el('div');panel.className='tm-shared-feature-resource';panel.style.cssText='display:flex;gap:4px;align-items:center;flex-wrap:wrap';
+        const button=(label,fn)=>{const b=el('button',label);b.type='button';b.className='tm-rb';b.onclick=fn;return b;};
+        if(link){
+            const label=el('small',available?available.name+' · '+(available.max-available.used)+'/'+available.max+' · цена '+cost:'Ресурс не настроен · '+link.id);label.style.flex='1';panel.append(label);
+            if(available){panel.dataset.sharedResourceId=available.id;const change=delta=>{const current=getState().activeChar;if(!current||resourceKey(current)!==resourceKey(c))return;const before=readResources(current),next=sharedFeaturePlan(before,link.id,delta);if(!next)return alert('Недостаточно ресурса или нечего возвращать.');try{commitManualResources(current,before,next);}catch(e){alert(e.message);}};
+                const minus=button('−'+cost,()=>change(cost)),plus=button('+'+cost,()=>change(-cost));minus.disabled=available.max-available.used<cost;plus.disabled=available.used<cost;panel.append(minus,plus);}
+        }
+        const editor=el('details');editor.append(el('summary',link?'Связь с ресурсом':'Связать с ресурсом'));
+        const select=el('select');select.add(new Option('Без связи',''));for(const p of pool)select.add(new Option(p.name+' · '+(p.max-p.used)+'/'+p.max,p.id));if(link&&!available)select.add(new Option(link.id+' (не настроен)',link.id));select.value=link?.id||'';
+        const amount=el('input');amount.type='number';amount.min='1';amount.max='999';amount.step='1';amount.value=String(cost);amount.style.width='64px';
+        editor.append(select,el('small',' Стоимость '),amount,el('div','Расход только по отдельной кнопке, не при броске.'));
+        const save=button('Сохранить',()=>{const n=Number(amount.value);if(!Number.isInteger(n)||n<1||n>999)return alert('Стоимость: целое число 1–999.');const latest=readSharedFeatureLinks(c);latest[f.id]=select.value?{id:select.value,cost:n}:null;try{localStorage.setItem(sharedFeatureResourceKey(c),JSON.stringify(latest));renderDrawer();}catch(e){alert(e.message);}});
+        editor.append(save,button('Сбросить к авто',()=>{const latest=readSharedFeatureLinks(c);delete latest[f.id];try{localStorage.setItem(sharedFeatureResourceKey(c),JSON.stringify(latest));renderDrawer();}catch(e){alert(e.message);}}));
+        row.append(panel,editor);
+    }
     function mountCatalogFeatures(host,c){
         const groups=collectCharacterFeatures(c,parseMulticlass(c));const el=(tag,text)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;return n;};
         const root=el('div');root.className='tm-feature-catalog';const key='tm_feature_custom_v1:'+resourceKey(c);let custom={};try{custom=JSON.parse(localStorage.getItem(key)||'{}')||{};}catch(_){}
@@ -3140,7 +3180,7 @@
             button('Справочник',async()=>{const text=await getOriginal();let pane=row.querySelector('.tm-feature-reference');if(!pane){pane=el('div');pane.className='tm-feature-reference';pane.style.cssText='white-space:pre-wrap;font-size:13px;line-height:1.6;padding:8px;';row.append(pane);}pane.dataset.referenceText=text||'';pane.textContent=text||'Точное описание не найдено. Можно настроить вручную.';});
             button('Редактор режимов',()=>editCustomModes(c,f.id,f.name));
             button('Конструктор способности',()=>universalAbilityEditor(c,'feature:'+f.id,f.name,cfg));if(readUniversalAbilities(c)['feature:'+f.id])button('Применить настроенную способность',()=>applyUniversalAbility(getState().activeChar,'feature:'+f.id,f.name));
-            button('Настроить',()=>{const note=prompt('Описание особенности (вручную)',cfg.note||'');if(note===null)return;const next={...cfg,note:note.slice(0,2000)};for(const [k,label] of [['castTime','Активация (действие, бонус, реакция, пассивно)'],['range','Дистанция'],['duration','Длительность']]){const v=prompt(label+' — пусто, если неизвестно',cfg[k]||'');if(v===null)return;next[k]=v.trim().slice(0,100);}for(const [k,label] of [['attack','Попадание'],['damage','Урон'],['heal','Лечение']]){const v=formulaPrompt(label+' — формула или пусто',cfg[k]||'');if(v===null)return;const f=v.trim().replace(/[кК]/g,'d');if(f&&!safeFormula(f))return alert('Некорректная формула: '+label);next[k]=f;}custom[f.id]=next;try{localStorage.setItem(key,JSON.stringify(custom));}catch(_){return alert('Не удалось сохранить настройки');}renderDrawer();});mountFeatureEffectEditor(row,c,g,f);d.append(row);}root.append(d);}
+            button('Настроить',()=>{const note=prompt('Описание особенности (вручную)',cfg.note||'');if(note===null)return;const next={...cfg,note:note.slice(0,2000)};for(const [k,label] of [['castTime','Активация (действие, бонус, реакция, пассивно)'],['range','Дистанция'],['duration','Длительность']]){const v=prompt(label+' — пусто, если неизвестно',cfg[k]||'');if(v===null)return;next[k]=v.trim().slice(0,100);}for(const [k,label] of [['attack','Попадание'],['damage','Урон'],['heal','Лечение']]){const v=formulaPrompt(label+' — формула или пусто',cfg[k]||'');if(v===null)return;const f=v.trim().replace(/[кК]/g,'d');if(f&&!safeFormula(f))return alert('Некорректная формула: '+label);next[k]=f;}custom[f.id]=next;try{localStorage.setItem(key,JSON.stringify(custom));}catch(_){return alert('Не удалось сохранить настройки');}renderDrawer();});mountFeatureEffectEditor(row,c,g,f);mountSharedFeatureResource(row,c,g,f);d.append(row);}root.append(d);}
         if(!groups.length)root.append(el('small','Не удалось однозначно определить записи класса или расы в каталоге.'));
         host.append(root);
     }
@@ -3384,7 +3424,7 @@
         const structure=rows=>JSON.stringify(rows.map(({used,...r})=>r));
         if(structure(before)!==structure(after)||before.some((r,i)=>r.id==='auto:action-surge'&&r.used!==after[i].used))return false;
         const changed=after.filter((r,i)=>r.used!==before[i].used);
-        if(changed.some(r=>/^auto:(?:race|feat)-spell:/.test(r.id)))return false;
+        if(changed.some(r=>/^auto:(?:race|feat)-spell:/.test(r.id)||[...d.querySelectorAll('[data-shared-resource-id]')].some(n=>n.dataset.sharedResourceId===r.id)))return false;
         if(!changed.length)return true;
         const host=d.querySelector('#tm-resources'),center=d.querySelector('.tm-combat-center');
         if(!host||!center)return false;
