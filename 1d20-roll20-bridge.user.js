@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      31.2
-// @description  v31.2: validate target damage and reject stale chat submissions
+// @version      31.3
+// @description  v31.3: restore combat character panel and active effects overview
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -311,7 +311,7 @@
     const makeId = () => (crypto.randomUUID ? crypto.randomUUID() : 'char_' + Date.now() + '_' + Math.random().toString(36).slice(2));
     const CSS = `
     #tm-d .tm-visible-hp-meter{display:block;box-sizing:border-box;height:7px;width:100%;min-width:0;margin:5px 0 2px;background:#403036;border-radius:999px;overflow:hidden;border:1px solid #59434c}#tm-d .tm-visible-hp-meter i{display:block;height:100%;background:#22c55e;border-radius:999px}#tm-d .tm-sheet-hp .tm-visible-hp-meter{height:9px;margin-top:7px}
-    #tm-d .tm-combat-center .tm-combat-vitals{grid-template-columns:repeat(2,minmax(0,1fr))}#tm-d .tm-combat-vitals>.tm-combat-hp{grid-column:1/-1;text-align:left;padding:10px 12px;gap:5px}#tm-d .tm-hp-number,#tm-d .tm-combat-vitals .tm-hp-number{display:block;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;font-size:30px;font-weight:750;font-variant-numeric:tabular-nums;letter-spacing:-1px;line-height:1.15}#tm-d .tm-combat-hp .tm-visible-hp-meter,#tm-d .tm-sheet-hp .tm-visible-hp-meter{height:12px;margin:5px 0}#tm-d .tm-auto-health-status{display:contents}#tm-d .tm-auto-health-status[hidden]{display:none}#tm-d .tm-sheet-hp .tm-combat-status{margin-top:6px}#tm-d .tm-visible-hp-meter i{transition:width .18s ease,background-color .18s ease}@media(prefers-reduced-motion:reduce){#tm-d .tm-visible-hp-meter i{transition:none}}
+    #tm-d .tm-combat-active-effects{display:flex;flex-wrap:wrap;align-items:center;gap:5px;padding:6px 0}#tm-d .tm-combat-active-effects>small{flex-basis:100%;opacity:.8}#tm-d .tm-combat-active-effects>span{font-size:12px;opacity:.8}#tm-d .tm-combat-center>.tm-hero-header{margin:0}#tm-d .tm-combat-center .tm-combat-vitals{grid-template-columns:repeat(2,minmax(0,1fr))}#tm-d .tm-combat-vitals>.tm-combat-hp{grid-column:1/-1;text-align:left;padding:10px 12px;gap:5px}#tm-d .tm-hp-number,#tm-d .tm-combat-vitals .tm-hp-number{display:block;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;font-size:30px;font-weight:750;font-variant-numeric:tabular-nums;letter-spacing:-1px;line-height:1.15}#tm-d .tm-combat-hp .tm-visible-hp-meter,#tm-d .tm-sheet-hp .tm-visible-hp-meter{height:12px;margin:5px 0}#tm-d .tm-auto-health-status{display:contents}#tm-d .tm-auto-health-status[hidden]{display:none}#tm-d .tm-sheet-hp .tm-combat-status{margin-top:6px}#tm-d .tm-visible-hp-meter i{transition:width .18s ease,background-color .18s ease}@media(prefers-reduced-motion:reduce){#tm-d .tm-visible-hp-meter i{transition:none}}
     #tm-d .tm-ability-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;margin:5px 0 8px}#tm-d .tm-ability-score{display:grid;justify-items:center;gap:3px;min-width:0;padding:7px 3px;border:1px solid #594b36;border-radius:7px;background:#302a24;text-align:center;overflow-wrap:anywhere}#tm-d button.tm-ability-score{width:100%;color:inherit;cursor:pointer;font:inherit;transition:border-color .12s,background .12s}#tm-d button.tm-ability-score:hover{border-color:#f5cf83;background:#403529}#tm-d button.tm-ability-score:focus-visible{outline:2px solid #f5cf83;outline-offset:2px}#tm-d .tm-ability-roll-label{color:#f5cf83;font-weight:700}#tm-d .tm-ability-score b{font-size:22px;line-height:1.2;color:#f5cf83}#tm-d .tm-ability-score small{color:#c4c0b9}#tm-d .tm-sheet-hp{padding:7px;border:1px solid #594b36;border-radius:7px;color:#f3a9bf;margin-bottom:8px}@media(min-width:550px){#tm-d .tm-ability-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 
     #tm-d .tm-per-hit label[hidden]{display:none!important}#tm-d .tm-per-hit{min-width:0;margin-top:5px}
@@ -4125,7 +4125,17 @@
     let combatPanelTab='journal';const mechanicalEffectsOpen=new Map();
     function refreshTrackedStatus(center,c){
         const status=center?.querySelector('.tm-combat-status');if(!status)return;
-        const count=journalRows(journalKey(c)).filter(x=>!x.ended&&!x.effectHidden&&(x.duration>0||x.concentration||x.trackedEffect)).length,mechanical=readEffects(c).effects.length;
+        const k=journalKey(c),state=readEffects(c),battle=battleState(k).current;
+        const tracked=journalRows(k).filter(x=>!x.ended&&!x.effectHidden&&(x.duration>0||x.concentration||x.trackedEffect)&&((x.effectBattleId||battleOf(x))!==battle||!x.duration||state.round<(x.effectStart??x.round)+x.duration));
+        const active=state.effects.map(e=>({name:effectLabel(e),detail:(e.concentration?'◉ ':'')+e.left+' р.',hint:EFFECT_HINTS[e.id]||'Активный эффект персонажа'}));
+        for(const item of gearActions(c))for(const a of item.v.abilities)if(a.conditional&&gearAbilityReady(a))active.push({name:a.name,detail:a.left?a.left+' р.':'',hint:item.name+' · '+(a.description||a.duration||'Активный эффект экипировки')});
+        for(const f of characterFeatureEffects(c))if(f.conditional)active.push({name:f.name,detail:'',hint:'Активная особенность персонажа'});
+        const count=tracked.length,mechanical=active.length;
+        let list=center.querySelector('.tm-combat-active-effects');if(!list){list=document.createElement('div');list.className='tm-combat-active-effects';status.after(list);}list.replaceChildren();
+        const title=document.createElement('small');title.textContent='Активные эффекты';list.append(title);
+        for(const e of active){const b=document.createElement('button');b.type='button';b.className='tm-rb tm-status-chip';b.style.setProperty('--tone','#c4b5fd');b.textContent=e.name+(e.detail?' · '+e.detail:'');b.title=e.hint;b.onclick=()=>center.querySelector('[data-tab=effects]')?.click();list.append(b);}
+        if(!active.length){const note=document.createElement('span');note.textContent='Нет активных модификаторов';list.append(note);}
+        if(count){const note=document.createElement('small');note.textContent='Отслеживаемые эффекты: '+count+' (включая другие цели)';list.append(note);}
         let chip=status.querySelector('[data-tm-effect-count]');
         if(count||mechanical){
             if(!chip){chip=document.createElement('button');chip.type='button';chip.className='tm-rb tm-status-chip';chip.dataset.tmEffectCount='1';chip.style.setProperty('--tone','#c4b5fd');chip.onclick=()=>center.querySelector('[data-tab=effects]')?.click();status.append(chip);}
@@ -4375,7 +4385,7 @@
         const rows=readResources(c);for(const [key,title,items] of [['slots','✨ Ячейки',rows.filter(slotResource)],['resources','🔋 Ресурсы',rows.filter(r=>!slotResource(r))]]){const det=section(key,title+' · '+items.length);for(const r of items){const row=counter(det,r.name,r.max-r.used,r.max,delta=>{const latest=readResources(c),next=latest.map(x=>x.id===r.id?{...x,used:Math.max(0,Math.min(x.max,x.used-delta))}:x);try{commitManualResources(c,latest,next);}catch(e){alert('Не удалось изменить ресурс: '+e.message);}});row.dataset.tmResourceCounter=r.id;}if(!items.length)det.append(el('small','Нет настроенных ресурсов'));}
         const charged=gearActions(c).filter(x=>x.v.chargeMax>0),ch=section('charges','⚡ Заряды экипировки · '+charged.length);for(const a of charged){const row=counter(ch,a.name,a.v.charges,a.v.chargeMax,delta=>commitEquipmentCharge(c,a.id,delta));row.dataset.tmChargeCounter=a.id;}
         
-        const tabbar=el('div',undefined,'tm-journal-tabs'),journal=el('div'),tracked=el('div');journal.id='tm-combat-journal';tracked.id='tm-tracked-effects';const archive=el('div');archive.id='tm-battle-archive';const show=()=>{journal.hidden=false;tracked.hidden=combatPanelTab!=='effects';archive.hidden=combatPanelTab!=='archive';if(!archive.hidden)mountBattleArchive(archive,c);for(const b of tabbar.children)b.setAttribute('aria-pressed',String(b.dataset.tab===combatPanelTab));if(!tracked.hidden)mountTrackedEffects(tracked,c);};for(const [key,label] of [['journal','Скрыть панели'],['effects','◉ Эффекты'],['archive','Архив']]){const b=button(label,()=>{combatPanelTab=key;show();});b.dataset.tab=key;tabbar.append(b);}center.insertBefore(tracked,nav.nextSibling);center.insertBefore(archive,tracked);center.insertBefore(tabbar,archive);mountJournal(journal,c);show();
+        const tabbar=el('div',undefined,'tm-journal-tabs'),journal=el('div'),tracked=el('div');journal.id='tm-combat-journal';tracked.id='tm-tracked-effects';const archive=el('div');archive.id='tm-battle-archive';const show=()=>{journal.hidden=false;tracked.hidden=combatPanelTab!=='effects';archive.hidden=combatPanelTab!=='archive';if(!archive.hidden)mountBattleArchive(archive,c);for(const b of tabbar.children)b.setAttribute('aria-pressed',String(b.dataset.tab===combatPanelTab));if(!tracked.hidden)mountTrackedEffects(tracked,c);};for(const [key,label] of [['journal','Скрыть панели'],['effects','◉ Управление эффектами'],['archive','Архив']]){const b=button(label,()=>{combatPanelTab=key;show();});b.dataset.tab=key;tabbar.append(b);}center.append(tabbar,tracked,archive);mountJournal(journal,c);show();
         root.prepend(center,journal);refreshLedgerBadges(c);
     }
     function consolidateCombatFeatures(d){
@@ -5944,7 +5954,7 @@
     function separateSheetAndCombat(d,c){
         const sheet=d.dataset.mode==='sheet', actions=d.dataset.mode==='actions';
         if(!sheet&&!actions)return;
-        mountHeroHeader(d,c);
+        mountHeroHeader(actions?(d.querySelector('.tm-combat-center')||d):d,c);
         const sec=id=>d.querySelector('[data-section="'+id+'"]');
         const hide=n=>{if(n)n.style.setProperty('display','none','important');};
         const combatRolls=[...d.querySelectorAll('[data-section=character] button[data-t][data-f],[data-section=character] button[data-ct],[data-section=skills] button[data-check]')];
