@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      29.21
-// @description  v29.21: linked Roll20 reroll results with explicit player confirmation
+// @version      29.22
+// @description  v29.22: Empowered Spell advisory and manual die selection
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -1240,6 +1240,17 @@
         for(let j=0;j<indices.length;j++){const index=indices[j],cell=plan.cells[index],raw=values[j];if(!Number.isInteger(index)||!cell||seen.has(index)||String(formulas[j]).replace(/\s+/g,'').toLowerCase()!=='1d'+cell.sides||!/^\d+$/.test(String(raw)))return null;const value=Number(raw);if(!Number.isInteger(value)||value<1||value>cell.sides)return null;seen.add(index);changes.push({index,value});}
         return changes;
     }
+    function empoweredJournalAdvice(c,row,i,plan,prior){
+        const cl=metamagicClass(c);
+        if(!cl||!readMetamagic(c,cl).includes('empowered')||row.phase!=='damage'||!String(row.groupKey||'').startsWith('spell:'))return null;
+        const label=String(row.rollLabels?.[i]||'');
+        if(!/^(?:урон|дополнительный урон|доп\.\s*кости крита|шкода|пошкодження|damage|extra damage)(?:\s|$|[:(])/iu.test(label))return null;
+        const cha=Number(calcStats(c).mods.cha);
+        if(!Number.isFinite(cha))return null;
+        const limit=Math.max(1,Math.trunc(cha)),used=Object.values(row.rerolls||{}).reduce((n,x)=>n+(Array.isArray(x)?x.length:0),0);
+        const pool=readResources(c).find(x=>x.id==='auto:sorcery');
+        return {limit,remaining:Math.max(0,limit-used),available:pool?Math.max(0,pool.max-pool.used):null,indices:plan.cells.map((cell,index)=>({cell,index})).filter(x=>x.cell.sign===1&&!prior.some(p=>p.index===x.index)).sort((a,b)=>(b.cell.sides+1)/2-b.cell.value-((a.cell.sides+1)/2-a.cell.value)).map(x=>x.index)};
+    }
     function mountJournalReroll(line,c,k,row,i,formula,host){
         const el=(tag,t)=>{const n=document.createElement(tag);if(t!==undefined)n.textContent=t;return n;};
         const button=el('button','↻ Кости');button.type='button';button.className='tm-rb';line.append(button);
@@ -1258,6 +1269,17 @@
                 check.onchange=()=>{if(check.checked)selected.add(index);else selected.delete(index);};
                 label.append(check,document.createTextNode(' d'+cell.sides+': '+dice[index].value+(cell.value!==dice[index].value?' → '+cell.value:'')));panel.append(label);inputs.push(check);
             });
+            const advice=empoweredJournalAdvice(c,fresh,i,plan,prior);
+            if(advice){
+                const hint=el('small');hint.style.cssText='width:100%;line-height:1.4';
+                const refresh=()=>{hint.textContent='Усиленное заклинание · до '+advice.limit+' костей (Харизма, минимум 1) · выбрано '+selected.size+' · ориентировочно осталось '+advice.remaining+' · стоимость 1 очко'+(advice.available===null?' · ресурс не найден':' · доступно '+advice.available)+(selected.size>advice.remaining?' · превышен ориентировочный лимит':'')+' · новый результат обязателен. Расход вручную; не списывайте повторно, если уже оплатили метамагию.';};
+                for(const check of inputs){const old=check.onchange;check.onchange=()=>{old();refresh();};}
+                panel.append(hint,make('Выбрать выгодные кости',()=>{
+                    selected.clear();for(const check of inputs)check.checked=false;
+                    const indices=advice.indices.filter(index=>plan.cells[index].value<(plan.cells[index].sides+1)/2).slice(0,advice.remaining);
+                    for(const index of indices){selected.add(index);inputs[index].checked=true;}refresh();
+                }));refresh();
+            }
             panel.append(make('Бросить выбранные в Roll20',()=>{
                 if(!selected.size)return;const latest=getState().activeChar;if(!latest||journalKey(latest)!==k)return;
                 let cmd='&{template:default} {{name=Переброс — '+safeRollText(row.name)+'}}';for(const index of selected)cmd+=' {{Кость '+(index+1)+'=[[1d'+plan.cells[index].sides+']]}}';
