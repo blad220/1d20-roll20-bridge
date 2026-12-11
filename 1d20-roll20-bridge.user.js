@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      29.13
-// @description  v29.13: persistent individual Portent dice and manual selection
+// @version      29.14
+// @description  v29.14: independent selected Rune Knight rune charges
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -2262,6 +2262,43 @@
         if(!opt){alert('Укажите уровень заклинания.');return null;}
         return {label:opt.label,baseLevel:base,castLevel:opt.n};
     }
+    const RUNE_KNIGHT_RUNES=[
+        {id:'cloud',name:'Облачная руна',level:3,activation:'Реакция',note:'Перенаправление попадания на другую допустимую цель.'},
+        {id:'fire',name:'Огненная руна',level:3,activation:'При попадании оружием',note:'Дополнительные 2d6 огненного урона; спасбросок СИЛ против оков.',dice:'2d6'},
+        {id:'frost',name:'Морозная руна',level:3,activation:'Бонусное действие',note:'+2 к проверкам и спасброскам СИЛ и ТЕЛ на 10 минут.'},
+        {id:'stone',name:'Каменная руна',level:3,activation:'Реакция',note:'Спасбросок МДР; очарование и недееспособность при провале.'},
+        {id:'hill',name:'Холмовая руна',level:7,activation:'Бонусное действие',note:'Сопротивление дробящему, колющему и рубящему урону на 1 минуту.'},
+        {id:'storm',name:'Штормовая руна',level:7,activation:'Бонусное действие',note:'На 1 минуту: реакцией дать преимущество или помеху подходящему броску.'}
+    ];
+    function runeKnightGroup(c){return collectCharacterFeatures(c,parseMulticlass(c)).find(g=>g.type==='Подкласс'&&/^fighter-(?:phb|xphb)-rune-knight-tce$/.test(g.id)&&g.rows.some(f=>f.name==='Різьбяр рун'));}
+    function runeLimit(l){return l>=15?5:l>=10?4:l>=7?3:l>=3?2:0;}
+    function runeSelection(ids,l){return [...new Set(Array.isArray(ids)?ids:[])].filter(id=>RUNE_KNIGHT_RUNES.some(r=>r.id===id&&r.level<=l)).slice(0,runeLimit(l));}
+    function runeKey(c){return 'tm_rune_knight_v1:'+resourceKey(c);}
+    function readRuneSelection(c,l){try{return runeSelection(JSON.parse(localStorage.getItem(runeKey(c))||'[]'),l);}catch(_){return [];}}
+    function runeResourceRows(ids,l){return runeSelection(ids,l).map(id=>{const rune=RUNE_KNIGHT_RUNES.find(r=>r.id===id);return {id:'auto:subclass:rune:'+id,name:rune.name,max:l>=15?2:1,used:0,rest:'short'};});}
+    function mergeRuneRows(rows,ids,l){return [...rows.filter(r=>!r.id.startsWith('auto:subclass:rune:')),...runeResourceRows(ids,l).map(r=>({...r,used:Math.min(r.max,rows.find(x=>x.id===r.id)?.used||0)}))];}
+    function mountRuneKnight(host,c,g){
+        const el=(tag,t)=>{const n=document.createElement(tag);if(t!==undefined)n.textContent=t;return n;};
+        const button=(t,fn,disabled=false)=>{const b=el('button',t);b.type='button';b.className='tm-rb';b.onclick=fn;b.disabled=disabled;return b;};
+        const panel=el('details');panel.append(el('summary','Руны · '+readRuneSelection(c,g.lvl).length+'/'+runeLimit(g.lvl)));
+        const selected=readRuneSelection(c,g.lvl),rows=readResources(c),draft=new Set(selected);
+        const current=()=>{const x=getState().activeChar;return x&&resourceKey(x)===resourceKey(c)?x:null;};
+        for(const rune of RUNE_KNIGHT_RUNES){
+            const line=el('div');line.style.cssText='border:1px solid #7775;border-radius:6px;padding:6px;margin:4px 0';
+            const label=el('label'),check=el('input');check.type='checkbox';check.checked=draft.has(rune.id);check.disabled=rune.level>g.lvl;
+            check.onchange=()=>{if(check.checked&&draft.size>=runeLimit(g.lvl)){check.checked=false;return alert('Достигнут лимит известных рун.');}if(check.checked)draft.add(rune.id);else draft.delete(rune.id);};
+            label.append(check,document.createTextNode(' '+rune.name+(rune.level>g.lvl?' · с '+rune.level+' ур.':'')));line.append(label,el('div',rune.activation+' · '+rune.note));
+            const pool=rows.find(r=>r.id==='auto:subclass:rune:'+rune.id);
+            if(selected.includes(rune.id)&&pool){
+                const change=delta=>{const x=current();if(!x)return;const before=readResources(x),next=sharedFeaturePlan(before,pool.id,delta);if(next)try{commitManualResources(x,before,next);}catch(e){alert(e.message);}};
+                const count=el('small',(pool.max-pool.used)+'/'+pool.max+' · КО/ДО');line.append(count,button('−1',()=>change(1),pool.used>=pool.max),button('+1',()=>change(-1),pool.used===0));
+                if(rune.dice)line.append(button('Урон '+rune.dice,()=>{if(current())pushRoll('&{template:default} {{name='+rune.name+'}} {{Урон=[['+rune.dice+']]}}',rune.name,'damage');}));
+            }
+            panel.append(line);
+        }
+        panel.append(button('Сохранить известные руны',()=>{const x=current();if(!x)return;const actual=runeKnightGroup(x);if(!actual||actual.lvl!==g.lvl)return alert('Уровень изменился. Откройте карточку заново.');const ids=runeSelection([...draft],g.lvl);if(JSON.stringify(ids)!==JSON.stringify(selected)&&!confirm('Изменить известные руны? Проверьте допустимость смены по правилам.'))return;try{saveRestChanges([[runeKey(x),ids],[resourceKey(x),mergeRuneRows(readResources(x),ids,g.lvl)]]);renderDrawer();}catch(e){alert(e.message);}}),el('small','Расход и броски независимы. Пассивные эффекты, цели и условия применения проверяет игрок.'));
+        host.append(panel);
+    }
     function subclassResourceSpecs(g,pb=0){
         if(g.type!=='Подкласс'||!Number.isInteger(g.lvl)||g.lvl<1||g.lvl>20)return [];
         const id=String(g.id),l=g.lvl,has=name=>g.rows.some(f=>f.name===name);
@@ -2308,6 +2345,7 @@
             }
         }
         for(const g of collectCharacterFeatures(c,parseMulticlass(c)))for(const {features,variable,...row} of subclassResourceSpecs(g,calcStats(c).pb))out.push(row);
+        const runeGroup=runeKnightGroup(c);if(runeGroup)out.push(...runeResourceRows(readRuneSelection(c,runeGroup.lvl),runeGroup.lvl));
         for(const grant of freeSpellGrants(c,calcStats(c).lvl))out.push(freeSpellResourceRow(grant));
         const luck=luckMaximum(c);if(luck)add('lucky','Lucky',luck,'long');
         ordinarySlots(parseMulticlass(c),rules2024(c)).forEach((max,i)=>{if(max>0)add("slot-"+(i+1),"Ячейки "+(i+1)+" ур.",max,"long");});
@@ -3241,7 +3279,7 @@
         editor.append(select,el('small',' Стоимость по умолчанию '),amount,variableLabel,el('div','Расход только по отдельной кнопке, не при броске.'));
         const save=button('Сохранить',()=>{const n=Number(amount.value);if(!Number.isInteger(n)||n<1||n>999)return alert('Стоимость: целое число 1–999.');const latest=readSharedFeatureLinks(c);latest[f.id]=select.value?{id:select.value,cost:n,variable:variable.checked}:null;try{localStorage.setItem(sharedFeatureResourceKey(c),JSON.stringify(latest));renderDrawer();}catch(e){alert(e.message);}});
         editor.append(save,button('Сбросить к авто',()=>{const latest=readSharedFeatureLinks(c);delete latest[f.id];try{localStorage.setItem(sharedFeatureResourceKey(c),JSON.stringify(latest));renderDrawer();}catch(e){alert(e.message);}}));
-        row.append(panel,editor);if(available?.id===PORTENT_ID)mountPortentCells(row,c,available);
+        row.append(panel,editor);if(available?.id===PORTENT_ID)mountPortentCells(row,c,available);if(g.type==='Подкласс'&&/^fighter-(?:phb|xphb)-rune-knight-tce$/.test(g.id)&&f.name==='Різьбяр рун')mountRuneKnight(row,c,g);
     }
     function mountCatalogFeatures(host,c){
         const groups=collectCharacterFeatures(c,parseMulticlass(c));const el=(tag,text)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;return n;};
@@ -3581,7 +3619,7 @@
     function commitManualResources(c,before,after){
         after=after.map(reconcilePortent);
         localStorage.setItem(resourceKey(c),JSON.stringify(after));
-        if(JSON.stringify(before.find(r=>r.id===PORTENT_ID))!==JSON.stringify(after.find(r=>r.id===PORTENT_ID))){renderDrawer();return;}
+        if(JSON.stringify(before.find(r=>r.id===PORTENT_ID))!==JSON.stringify(after.find(r=>r.id===PORTENT_ID))||JSON.stringify(before.filter(r=>r.id.startsWith('auto:subclass:rune:')))!==JSON.stringify(after.filter(r=>r.id.startsWith('auto:subclass:rune:')))){renderDrawer();return;}
         updateCombatUI(['resources',c,before,after]);
     }
     // Charges are informational: no roll is gated or automatically charged.
