@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      29.1
-// @description  v29.1: native builder HP and fixed racial/subclass spells
+// @version      29.2
+// @description  v29.2: native sheet comparison and compact diagnostic export
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -1508,33 +1508,80 @@
         }
         return {max,estimated};
     }
-    // Builder summary is an authoritative calculated maximum, not current combat HP.
-    function nativeBuilderMax(c){
+    // Read only the native summary, never the bridge's own generated text.
+    function parseNativeSheet(text,c){
+        const lines=String(text||'').split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+        const number=x=>/^[+-]?\d+$/.test(x||'')?Number(x):null;
+        const ability={СИЛ:'str',СПР:'dex',СТА:'con',ІНТ:'int',МДР:'wis',ХАР:'cha'};
+        const skills=['Акробатика','Звірі','Аркани','Атлетика','Обман','Історія','Прозорливість','Залякування','Розслідування','Медицина','Природа','Сприйняття','Виступ','Переконання','Релігія','Спритність рук','Скритність','Виживання'];
+        const matches=[];
+        for(let i=0;i<lines.length;i++){
+            if(lines[i]!=='Аркуш героя'||lines[i+1]!==c.charName)continue;
+            const end=lines.indexOf('Характеристики й рятівні кидки',i+2);
+            if(end<0||end-i>30)continue;
+            const head=lines.slice(i+2,end);
+            if(!head.includes('Рівень '+(c.charLevel||c.level)))continue;
+            const out={level:Number(c.charLevel||c.level),scores:{},saves:{},skills:{}};
+            for(const [label,key] of [['КЗ','ac'],['ХІТИ','hp'],['ШВИДКІСТЬ, ФТ','speed'],['ІНІЦІАТИВА','initiative']]){
+                const at=head.indexOf(label);
+                if(at>0){let n=number(head[at-1]);if(key==='initiative'&&head[at-2]==='−'&&n!==null)n=-Math.abs(n);if(n!==null)out[key]=n;}
+            }
+            const pb=head.map(x=>x.match(/^Бонус майстерності\s+([+-]?\d+)$/)).find(Boolean);
+            if(pb)out.pb=Number(pb[1]);
+            for(let j=end+1;j<Math.min(end+32,lines.length);j++){
+                const key=ability[lines[j]];if(!key)continue;
+                const score=number(lines[j+1]),save=lines[j+3]?.match(/^РК\s+([+-]?\d+)$/);
+                if(score!==null&&score>=1&&score<=30)out.scores[key]=score;
+                if(save)out.saves[key]=Number(save[1]);
+            }
+            const sk=lines.indexOf('Навички',end+1),stop=sk<0?-1:lines.indexOf('Володіння',sk+1);
+            if(sk>=0&&stop>sk&&stop-sk<100){
+                for(let j=sk+1;j<stop;j++){const k=skills.indexOf(lines[j]);const n=number(lines[j+2]);if(k>=0&&ability[lines[j+1]]&&n!==null)out.skills[SKILLS[k][0]]=n;}
+            }
+            if(Object.keys(out.scores).length===6&&Number.isInteger(out.hp)&&out.hp>0&&out.hp<=9999)matches.push(out);
+        }
+        return matches.length===1?matches[0]:null;
+    }
+    function nativeSheetSnapshot(c){
         if(!c?.id||!c.charName)return null;
-        const key='tm_native_hp_v1:'+resourceKey(c);
-        const {play, ...build}=c;
-        const fingerprint=JSON.stringify(build);
+        const key='tm_native_sheet_v2:'+resourceKey(c),{play,...build}=c,fingerprint=JSON.stringify(build);
         const ctx=renderCalculationContext?.character===c?renderCalculationContext:null;
-        if(ctx?.values.has('nativeBuilderMax'))return ctx.values.get('nativeBuilderMax');
-        let value=null;
+        if(ctx?.values.has('nativeSheetSnapshot'))return ctx.values.get('nativeSheetSnapshot');
+        let result=null;
         try{
             if(location.pathname.includes('/character-builder')){
-                const lines=(document.body?.innerText||'').split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
-                for(let i=0;i<lines.length;i++){
-                    if(lines[i]!=='Аркуш героя'||lines[i+1]!==c.charName)continue;
-                    const end=lines.indexOf('Характеристики й рятівні кидки',i+2);
-                    if(end<0||end-i>30)continue;
-                    const section=lines.slice(i+2,end);
-                    if(!section.includes('Рівень '+(c.charLevel||c.level)))continue;
-                    const at=section.findIndex(x=>/^ХІТИ$/i.test(x));
-                    if(at>0)value=nativeHealthInt(section[at-1],1,9999,null);
-                    if(value!==null){localStorage.setItem(key,JSON.stringify({fingerprint,value}));break;}
-                }
+                const value=parseNativeSheet(document.body?.innerText,c);
+                if(value){result={value,source:'live',at:Date.now()};try{localStorage.setItem(key,JSON.stringify({fingerprint,value,at:result.at}));}catch(_){}}
             }
-            if(value===null){const saved=JSON.parse(localStorage.getItem(key)||'null');if(saved?.fingerprint===fingerprint)value=nativeHealthInt(saved.value,1,9999,null);}
+            if(!result){const saved=JSON.parse(localStorage.getItem(key)||'null');if(saved?.fingerprint===fingerprint&&saved.value)result={value:saved.value,source:'cache',at:saved.at};}
         }catch(_){}
-        if(ctx)ctx.values.set('nativeBuilderMax',value);
-        return value;
+        if(ctx)ctx.values.set('nativeSheetSnapshot',result);
+        return result;
+    }
+    function nativeBuilderMax(c){
+        return nativeHealthInt(nativeSheetSnapshot(c)?.value?.hp,1,9999,null);
+    }
+    function mountSheetAudit(host,c){
+        const snapshot=nativeSheetSnapshot(c),stats=calcStats(c),gear=readEquipment(c),hp=readHealth(c),d=readDefense(c),checks=readChecks(c);
+        const native=snapshot?.value||{},rows=[];
+        const add=(name,a,b)=>rows.push({name,native:Number.isFinite(a)?a:null,bridge:Number.isFinite(b)?b:null});
+        add('Уровень',native.level,stats.lvl);add('Мастерство',native.pb,stats.pb);
+        add('Макс. HP',native.hp,hp?.max);add('Инициатива',native.initiative,initiativeBonus(c,stats));
+        add('КД (без укрытия)',native.ac,defenseAC(gear,stats,{...d,ac:d.ac+dualAC(c,gear)},activeEffectIds(c)).ac);
+        add('Скорость (до состояний)',native.speed,advancedSpeed(c,readTurn(c),gear));
+        for(const [k,label] of Object.entries(STATS)){add(label,native.scores?.[k],stats.scores[k]);add('Спасбросок: '+label,native.saves?.[k],stats.mods[k]+(stats.saves.has(k)?stats.pb:0));}
+        for(const [k,label,stat] of SKILLS)add(label,native.skills?.[k],checkProfile(stats,checks,k,stat).bonus);
+        const el=(tag,text)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;return n;};
+        const det=el('details'),summary=el('summary'),known=rows.filter(r=>r.native!==null&&r.bridge!==null),different=known.filter(r=>r.native!==r.bridge);
+        summary.textContent='↔ Синхронизация с 1d20 · '+(known.length?different.length+' отличий / '+known.length:'нет данных');det.append(summary);
+        det.append(el('small',snapshot?(snapshot.source==='live'?'Источник: открытый лист 1d20':'Источник: сохранённый лист для этого состояния персонажа'):'Откройте итоговый лист героя в конструкторе для сверки.'));
+        det.append(el('div','Расхождение не обязательно ошибка: учитывайте настройки и эффекты. Спасброски сравниваются без ситуационных бонусов.'));
+        const label=el('label'),only=el('input');only.type='checkbox';only.checked=true;label.append(only,document.createTextNode(' Только отличия и неизвестные'));det.append(label);
+        const table=el('table');table.style.cssText='width:100%;font-size:11px;border-collapse:collapse;text-align:left';det.append(table);
+        const render=()=>{table.replaceChildren();const tr=el('tr');for(const title of ['Параметр','1d20','Лист','Δ'])tr.append(el('th',title));table.append(tr);
+            for(const r of rows){const delta=r.native===null||r.bridge===null?null:r.bridge-r.native;if(only.checked&&delta===0)continue;const row=el('tr');for(const v of [r.name,r.native??'—',r.bridge??'—',delta===null?'—':fmt(delta)])row.append(el('td',String(v)));if(delta!==null&&delta!==0)row.lastChild.style.color='#f59e0b';table.append(row);}
+        };only.onchange=render;render();
+        const exportButton=el('button','Экспорт сверки JSON');exportButton.type='button';exportButton.className='tm-rb';exportButton.onclick=()=>{const url=URL.createObjectURL(new Blob([JSON.stringify({version:1,characterId:c.id,source:snapshot?.source||null,capturedAt:snapshot?.at||null,rows},null,2)],{type:'application/json'}));const a=el('a');a.href=url;a.download='1d20_stats_audit.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};det.append(exportButton);host.append(det);
     }
     function readHealth(c) {
         try {let x=null;try{x=JSON.parse(localStorage.getItem(healthKey(c))||'null');}catch(e){console.warn('[1d20 bridge] Invalid local HP record',e);}
@@ -2102,7 +2149,7 @@
         }
         function draw() {
             host.replaceChildren();
-            const note=el('div','D&D 5e (2014). Авто — базовые классовые ресурсы; обычные ячейки автоматически; Магический хитрец и Мистический рыцарь автоматически; прочие подклассы вручную. Расход ячеек при выборе заклинания.'); note.style.cssText='font-size:11px;color:#a1a1aa;margin:4px 0'; host.append(note);
+            const note=el('div','Авто — базовые классовые ресурсы (часть правил основана на 2014); обычные ячейки автоматически; Магический хитрец и Мистический рыцарь автоматически; прочие подклассы вручную. Расход ячеек при выборе заклинания.'); note.style.cssText='font-size:11px;color:#a1a1aa;margin:4px 0'; host.append(note);
             const slotAdmin=el('details');slotAdmin.className='tm-slot-admin';slotAdmin.append(el('summary','Настройка ячеек'));
             for(const r of rows) {
                 const line=el('div'); line.className='tm-resource-row';line.style.cssText='display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin:4px 0';
@@ -4966,6 +5013,7 @@
             summary.innerHTML=characterSummaryMarkup(stats,baseline,hp,c);
             for(const b of summary.querySelectorAll('[data-ability-check]')){const k=b.dataset.abilityCheck;b.onclick=()=>rollCheck(c,k,'Проверка: '+STATS[k],k);}
             for(const b of character.querySelectorAll('button[data-check]'))if(Object.hasOwn(STATS,b.dataset.check))hide(b);
+            mountSheetAudit(summary,c);
             (character.querySelector('.tm-major-content')||character).prepend(summary);
         }
         for(const id of ['attacks','combat','health'])hide(sec(id));
