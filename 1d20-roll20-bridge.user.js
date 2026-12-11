@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      29.29
-// @description  v29.29: journal dice integration fixes and complete reroll audit
+// @version      30.0
+// @description  v30.0: reusable character-scoped journal modifier presets
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -1406,6 +1406,51 @@
     if(!Number.isFinite(total)||!Number.isInteger(delta)||Math.abs(delta)>9999||typeof reason!=='string'||!reason.trim()||reason.trim().length>160)return null;
     return {total:total+delta,reason:reason.trim()};
 }
+    function normalizeJournalModifier(v){
+    if(!v||typeof v.id!=='string'||!v.id||typeof v.name!=='string'||!v.name.trim()||typeof v.formula!=='string'||!v.formula.trim())return null;
+    if(!['all','attack','damage','save','check'].includes(v.phase)||!['add','minimum','maximum','set'].includes(v.mode))return null;
+    return {id:v.id.slice(0,100),name:v.name.trim().slice(0,160),formula:v.formula.trim().slice(0,120),phase:v.phase,mode:v.mode};
+}
+    function journalModifierValue(base,operand,mode){
+    if(!Number.isFinite(base)||!Number.isInteger(operand)||Math.abs(operand)>9999)return null;
+    const next=mode==='add'?base+operand:mode==='minimum'?Math.max(base,operand):mode==='maximum'?Math.min(base,operand):mode==='set'?operand:NaN;
+    return Number.isFinite(next)?next:null;
+}
+    function journalModifierKey(c){return 'tm_journal_modifiers_v1:'+resourceKey(c);}
+    function readJournalModifiers(c){try{const rows=JSON.parse(localStorage.getItem(journalModifierKey(c))||'[]');return Array.isArray(rows)?rows.map(normalizeJournalModifier).filter(Boolean).slice(0,100):[];}catch(_){return [];}}
+    function journalModifierPhase(row,i){
+        const label=journalPlainLabel(row.rollLabels?.[i]);
+        if(row.phase==='attack'||/^(?:атака|попадание)(?:\s|$)/iu.test(label))return 'attack';
+        if(row.phase==='damage'||/^(?:урон|шкода)(?:\s|$)/iu.test(label))return 'damage';
+        if(row.phase==='save'||/спасбросок/i.test(row.name||''))return 'save';
+        if(row.phase==='check'||/проверка|инициатива/i.test(row.name||''))return 'check';
+        return '';
+    }
+    function mountJournalModifierPresets(panel,c,k,row,i,formula,host,make,el){
+        const block=el('details');block.style.cssText='width:100%;border:1px solid #8885;border-radius:6px;padding:5px';
+        block.append(el('summary','Конструктор модификаторов'));
+        const select=el('select'),name=el('input'),expression=el('input'),phase=el('select'),mode=el('select'),preview=el('small');
+        name.placeholder='Название / источник';name.maxLength=160;expression.placeholder='Формула, например $pb';expression.maxLength=120;
+        for(const [v,label] of Object.entries({all:'Все броски',attack:'Атака',damage:'Урон',save:'Спасбросок',check:'Проверка'}))phase.add(new Option(label,v));
+        for(const [v,label] of Object.entries({add:'Прибавить / вычесть',minimum:'Минимальный итог',maximum:'Максимальный итог',set:'Заменить итог'}))mode.add(new Option(label,v));
+        const snapshot=String(row.overrides?.[i]??GM_getValue('tm_journal_result:'+row.id,{})?.[i]??'');
+        const base=snapshot.trim()?Number(snapshot.replace(',','.')):NaN,kind=journalModifierPhase(row,i);
+        const reload=(id='')=>{select.replaceChildren(new Option('Новый модификатор',''));for(const v of readJournalModifiers(c))select.add(new Option(v.name+' · '+v.phase,v.id));select.value=id;};
+        const draft=()=>normalizeJournalModifier({id:select.value||journalUUID(),name:name.value,formula:expression.value,phase:phase.value,mode:mode.value});
+        const compute=()=>{const v=draft();if(!v)throw Error('Введите название и формулу.');const latest=getState().activeChar;if(!latest||journalKey(latest)!==k)throw Error('Персонаж изменился.');const resolved=compileFormula(v.formula,formulaVariables(latest));if(!/^[+-]?\d+$/.test(resolved))throw Error('Пока поддерживаются только числовые формулы без костей.');const next=journalModifierValue(base,Number(resolved),v.mode);if(next===null)throw Error('Нет подтверждённого итога или значение вне диапазона.');return {v,resolved,next};};
+        const refresh=()=>{try{const p=compute();preview.textContent=p.resolved+' · '+base+' → '+p.next+(p.v.phase!=='all'&&p.v.phase!==kind?' · тип броска не совпадает':'');}catch(e){preview.textContent=e.message;}};
+        select.onchange=()=>{const v=readJournalModifiers(c).find(x=>x.id===select.value);name.value=v?.name||'';expression.value=v?.formula||'';phase.value=v?.phase||'all';mode.value=v?.mode||'add';refresh();};
+        for(const input of [name,expression,phase,mode])input.addEventListener('input',refresh);
+        block.append(select,name,expression,phase,mode,preview);
+        block.append(make('Сохранить модификатор',()=>{try{const v=draft();if(!v)throw Error('Введите название и формулу.');compileFormula(v.formula,formulaVariables(c));const rows=readJournalModifiers(c).filter(x=>x.id!==v.id);if(rows.length>=100)throw Error('Лимит 100 модификаторов.');localStorage.setItem(journalModifierKey(c),JSON.stringify([...rows,v]));reload(v.id);refresh();}catch(e){alert(e.message);}}),make('Удалить сохранённый',()=>{if(!select.value||!confirm('Удалить модификатор?'))return;localStorage.setItem(journalModifierKey(c),JSON.stringify(readJournalModifiers(c).filter(x=>x.id!==select.value)));reload();select.onchange();}),make('Применить к итогу',()=>{
+            try{const p=compute(),rows=journalRows(k),fresh=rows.find(x=>x.id===row.id);
+                if(!fresh||fresh.formulas?.[i]!==formula||String(fresh.overrides?.[i]??GM_getValue('tm_journal_result:'+row.id,{})?.[i]??'')!==snapshot)throw Error('Запись изменилась. Откройте заново.');
+                if(!confirm(p.v.name+': '+base+' → '+p.next+(p.v.phase!=='all'&&p.v.phase!==kind?' (тип броска не совпадает)':'')+'; ресурс вручную.'))return;
+                journalWrite(k,rows.map(x=>x.id===row.id?{...x,overrides:{...x.overrides,[i]:String(p.next)},resultEdits:journalResultHistory(x,i,base,p.next,p.v.name+' · '+p.v.formula+' = '+p.resolved)}:x));mountJournal(host,c);
+            }catch(e){alert(e.message);}
+        }),el('small','Изменяется итог, не отдельная кость. Расход ресурсов и применимость контролирует игрок.'));
+        reload();panel.append(block);mountFormulaHelp(expression,c);refresh();
+    }
     function mountJournalNamedAdjustment(panel,c,k,row,i,formula,host,make,el){
         const block=el('details');block.style.cssText='width:100%;border:1px solid #8885;border-radius:6px;padding:5px';
         block.append(el('summary','Предмет / способность · ручная поправка'));
@@ -1447,6 +1492,7 @@
             const selected=new Set(),inputs=[];
             const make=(t,fn)=>{const b=el('button',t);b.type='button';b.className='tm-rb';b.onclick=fn;return b;};
             mountJournalNamedAdjustment(panel,c,k,fresh,i,formula,host,make,el);
+            mountJournalModifierPresets(panel,c,k,fresh,i,formula,host,make,el);
             if(/^(?:1?d20|2d20k[hl]1)(?:[+-]|$)/i.test(String(formula).replace(/\s+/g,'')))mountJournalPortentReference(panel,c,el);
             if(!editable){panel.append(el('small',plan?'Для перебросов сначала очистите ручную поправку результата.':'Переброс отдельных костей недоступен: требуется подтверждённая разбивка и поддерживаемая формула.'));line.append(panel);return;}
             plan.cells.forEach((cell,index)=>{
