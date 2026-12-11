@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      30.0
-// @description  v30.0: reusable character-scoped journal modifier presets
+// @version      30.1
+// @description  v30.1: linked Roll20 dice modifiers with explicit application
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -1426,6 +1426,22 @@
         if(row.phase==='check'||/проверка|инициатива/i.test(row.name||''))return 'check';
         return '';
     }
+    function journalDiceModifierBounds(raw){
+    const f=String(raw||'').replace(/\s/g,'').toLowerCase();
+    // The existing compiler emits parentheses around sums. Only additive terms are allowed here.
+    let pos=0,count=0;
+    function atom(){if(f[pos]==='('){pos++;const x=sum();if(f[pos++]!==')')throw Error();return x;}const m=/^(?:(\d+)d(\d+)|(\d+))/.exec(f.slice(pos));if(!m)throw Error();pos+=m[0].length;if(m[3]!==undefined){const n=Number(m[3]);if(!Number.isSafeInteger(n)||n>9999)throw Error();return [n,n];}const n=Number(m[1]),d=Number(m[2]);count+=n;if(n<1||count>100||d<1||d>1000)throw Error();return [n,n*d];}
+    function unary(){if(f[pos]==='+'||f[pos]==='-'){const op=f[pos++],a=unary();return op==='-'?[-a[1],-a[0]]:a;}return atom();}
+    function sum(){let a=unary();while(f[pos]==='+'||f[pos]==='-'){const op=f[pos++],b=unary();a=op==='+'?[a[0]+b[0],a[1]+b[1]]:[a[0]-b[1],a[1]-b[0]];}return a;}
+    if(!f||f.length>120)return null;try{const a=sum();return pos===f.length&&count>0&&a[0]>=-9999&&a[1]<=9999?a:null;}catch(_){return null;}
+}
+    function journalDiceModifierResult(source,values,base,mode){
+    if(!source||source.formulas?.length!==1||source.modifierSource?.resolved!==source.formulas[0])return null;
+    const range=journalDiceModifierBounds(source.formulas[0]),raw=values?.[0];
+    if(!range||! /^-?\d+$/.test(String(raw)))return null;
+    const value=Number(raw);if(!Number.isSafeInteger(value)||value<range[0]||value>range[1]||!Number.isFinite(base)||mode!=='add')return null;
+    return {value,total:base+value};
+}
     function mountJournalModifierPresets(panel,c,k,row,i,formula,host,make,el){
         const block=el('details');block.style.cssText='width:100%;border:1px solid #8885;border-radius:6px;padding:5px';
         block.append(el('summary','Конструктор модификаторов'));
@@ -1437,18 +1453,41 @@
         const base=snapshot.trim()?Number(snapshot.replace(',','.')):NaN,kind=journalModifierPhase(row,i);
         const reload=(id='')=>{select.replaceChildren(new Option('Новый модификатор',''));for(const v of readJournalModifiers(c))select.add(new Option(v.name+' · '+v.phase,v.id));select.value=id;};
         const draft=()=>normalizeJournalModifier({id:select.value||journalUUID(),name:name.value,formula:expression.value,phase:phase.value,mode:mode.value});
-        const compute=()=>{const v=draft();if(!v)throw Error('Введите название и формулу.');const latest=getState().activeChar;if(!latest||journalKey(latest)!==k)throw Error('Персонаж изменился.');const resolved=compileFormula(v.formula,formulaVariables(latest));if(!/^[+-]?\d+$/.test(resolved))throw Error('Пока поддерживаются только числовые формулы без костей.');const next=journalModifierValue(base,Number(resolved),v.mode);if(next===null)throw Error('Нет подтверждённого итога или значение вне диапазона.');return {v,resolved,next};};
-        const refresh=()=>{try{const p=compute();preview.textContent=p.resolved+' · '+base+' → '+p.next+(p.v.phase!=='all'&&p.v.phase!==kind?' · тип броска не совпадает':'');}catch(e){preview.textContent=e.message;}};
+        const compute=()=>{const v=draft();if(!v)throw Error('Введите название и формулу.');const latest=getState().activeChar;if(!latest||journalKey(latest)!==k)throw Error('Персонаж изменился.');const resolved=compileFormula(v.formula,formulaVariables(latest));if(!/^[+-]?\d+$/.test(resolved)){const bounds=journalDiceModifierBounds(resolved);if(!bounds||v.mode!=='add')throw Error('Для костей поддерживается прибавление / вычитание и простые суммы.');if(!Number.isFinite(base))throw Error('Нет подтверждённого итога.');return {v,resolved,bounds};}const next=journalModifierValue(base,Number(resolved),v.mode);if(next===null)throw Error('Нет подтверждённого итога или значение вне диапазона.');return {v,resolved,next};};
+        const refresh=()=>{try{const p=compute();preview.textContent=p.resolved+' · '+base+' → '+(p.bounds?(base+p.bounds[0])+'…'+(base+p.bounds[1]):p.next)+(p.v.phase!=='all'&&p.v.phase!==kind?' · тип броска не совпадает':'');}catch(e){preview.textContent=e.message;}};
         select.onchange=()=>{const v=readJournalModifiers(c).find(x=>x.id===select.value);name.value=v?.name||'';expression.value=v?.formula||'';phase.value=v?.phase||'all';mode.value=v?.mode||'add';refresh();};
         for(const input of [name,expression,phase,mode])input.addEventListener('input',refresh);
         block.append(select,name,expression,phase,mode,preview);
         block.append(make('Сохранить модификатор',()=>{try{const v=draft();if(!v)throw Error('Введите название и формулу.');compileFormula(v.formula,formulaVariables(c));const rows=readJournalModifiers(c).filter(x=>x.id!==v.id);if(rows.length>=100)throw Error('Лимит 100 модификаторов.');localStorage.setItem(journalModifierKey(c),JSON.stringify([...rows,v]));reload(v.id);refresh();}catch(e){alert(e.message);}}),make('Удалить сохранённый',()=>{if(!select.value||!confirm('Удалить модификатор?'))return;localStorage.setItem(journalModifierKey(c),JSON.stringify(readJournalModifiers(c).filter(x=>x.id!==select.value)));reload();select.onchange();}),make('Применить к итогу',()=>{
             try{const p=compute(),rows=journalRows(k),fresh=rows.find(x=>x.id===row.id);
                 if(!fresh||fresh.formulas?.[i]!==formula||String(fresh.overrides?.[i]??GM_getValue('tm_journal_result:'+row.id,{})?.[i]??'')!==snapshot)throw Error('Запись изменилась. Откройте заново.');
+                if(p.bounds)throw Error('Сначала бросьте дополнительные кости и примените подтверждённый результат.');
                 if(!confirm(p.v.name+': '+base+' → '+p.next+(p.v.phase!=='all'&&p.v.phase!==kind?' (тип броска не совпадает)':'')+'; ресурс вручную.'))return;
                 journalWrite(k,rows.map(x=>x.id===row.id?{...x,overrides:{...x.overrides,[i]:String(p.next)},resultEdits:journalResultHistory(x,i,base,p.next,p.v.name+' · '+p.v.formula+' = '+p.resolved)}:x));mountJournal(host,c);
             }catch(e){alert(e.message);}
         }),el('small','Изменяется итог, не отдельная кость. Расход ресурсов и применимость контролирует игрок.'));
+        const pending=el('div');
+        const freshTarget=()=>{const latest=getState().activeChar,x=journalRows(k).find(x=>x.id===row.id);return latest&&journalKey(latest)===k&&battleState(k).current===battleOf(row)&&x&&x.formulas?.[i]===formula&&String(x.overrides?.[i]??GM_getValue('tm_journal_result:'+row.id,{})?.[i]??'')===snapshot&&JSON.stringify(x.rerolls?.[i]||[])===JSON.stringify(row.rerolls?.[i]||[]);};
+        block.append(make('Бросить дополнительные кости',()=>{
+            try{const p=compute();if(!p.bounds)throw Error('Укажите формулу с костями.');if(!freshTarget())throw Error('Исходная запись изменилась.');
+                if(!confirm(p.v.name+' · '+p.resolved+(p.v.phase!=='all'&&p.v.phase!==kind?' · тип броска не совпадает':'')+' · отправить в Roll20?'))return;
+                const old=journalContext;journalContext={name:p.v.name+' · дополнительные кости',groupName:row.groupName||row.name,explicitGroup:row.groupId||row.id,round:row.round,phase:'extra',record:true,modifierSource:{id:row.id,index:i,snapshot,rerolls:JSON.stringify(row.rerolls?.[i]||[]),resolved:p.resolved,name:p.v.name,formula:p.v.formula,mode:p.v.mode}};
+                try{pushRoll('&{template:default} {{name='+safeRollText(p.v.name)+'}} {{Модификатор=[['+p.resolved+']]}}',p.v.name,'check');}finally{journalContext=old;}
+            }catch(e){alert(e.message);}
+        }),make('Получить результат из Roll20',()=>{
+            if(!freshTarget())return alert('Исходная запись изменилась.');
+            const source=journalRows(k).filter(x=>x.modifierSource?.id===row.id&&x.modifierSource.index===i&&battleOf(x)===battleOf(row)).at(-1),meta=source?.modifierSource;
+            if(!meta||meta.snapshot!==snapshot||meta.rerolls!==JSON.stringify(row.rerolls?.[i]||[]))return alert('Нет подходящего дополнительного броска.');
+            if(journalRows(k).find(x=>x.id===row.id)?.resultEdits?.some(e=>e.source===source.id))return alert('Этот бросок уже применялся.');
+            const result=journalDiceModifierResult(source,GM_getValue('tm_journal_result:'+source.id,{})||{},base,meta.mode);
+            if(!result)return alert('Результат ещё не подтверждён или не соответствует формуле.');
+            pending.replaceChildren(el('div',meta.name+' · '+meta.resolved+' = '+result.value+' · '+base+' → '+result.total),make('Применить подтверждённый модификатор',()=>{
+                if(!freshTarget())return alert('Исходная запись изменилась.');
+                const rows=journalRows(k),x=rows.find(x=>x.id===row.id);if(x?.resultEdits?.some(e=>e.source===source.id))return alert('Этот бросок уже применялся.');
+                if(!confirm(meta.name+': '+base+' → '+result.total+'; ресурс вручную.'))return;
+                journalWrite(k,rows.map(x=>x.id===row.id?{...x,overrides:{...x.overrides,[i]:String(result.total)},resultEdits:journalResultHistory(x,i,base,result.total,meta.name+' · '+meta.resolved+' = '+result.value,source.id)}:x));mountJournal(host,c);
+            }));
+        }),pending);
         reload();panel.append(block);mountFormulaHelp(expression,c);refresh();
     }
     function mountJournalNamedAdjustment(panel,c,k,row,i,formula,host,make,el){
@@ -1650,7 +1689,7 @@
             const id=journalUUID(), tagged=tagJournalRolls(cmd,id);attemptId=id;clipboardCommand=tagged.command;
             if(tagged.command.length>4000)throw Error('Команда с метками журнала превышает лимит. Используйте компактный режим.');
             if(c&&!context.skip&&(tagged.formulas.length||context.duration||context.record)){
-                const row={id,name:context.name||cmd.match(/\{\{name=([^}]+)\}\}/)?.[1]||String(toastTxt||'Применение'),round:context.round||readEffects(c).round,turn:readTurn(c).turn,duration:context.duration||0,groupKey:context.groupKey||'',groupName:context.groupName||'',phase:context.phase||'',activation:context.activation||(chatFields(cmd)||[]).find(r=>r.key==='Действие')?.value||'',concentration:!!context.concentration,durationText:context.durationText||'',explicitGroup:context.explicitGroup||'',effectSource:context.effectSource||'',rerollSource:context.rerollSource||null,alternativeSource:context.alternativeSource||null,weaponDice:context.weaponDice||null,formulas:tagged.formulas,rollLabels:tagged.labels,ts:Date.now(),note:'',modifiers:Array.isArray(context.modifiers)?context.modifiers.slice(0,40):[],calculation:(chatFields(cmd)||[]).filter(r=>['Расчёт','Формула броска','Переменные','Компоненты','Бонус экипировки'].includes(r.key)).map(r=>r.key+': '+r.value).slice(0,10)};
+                const row={id,name:context.name||cmd.match(/\{\{name=([^}]+)\}\}/)?.[1]||String(toastTxt||'Применение'),round:context.round||readEffects(c).round,turn:readTurn(c).turn,duration:context.duration||0,groupKey:context.groupKey||'',groupName:context.groupName||'',phase:context.phase||'',activation:context.activation||(chatFields(cmd)||[]).find(r=>r.key==='Действие')?.value||'',concentration:!!context.concentration,durationText:context.durationText||'',explicitGroup:context.explicitGroup||'',effectSource:context.effectSource||'',rerollSource:context.rerollSource||null,alternativeSource:context.alternativeSource||null,modifierSource:context.modifierSource||null,weaponDice:context.weaponDice||null,formulas:tagged.formulas,rollLabels:tagged.labels,ts:Date.now(),note:'',modifiers:Array.isArray(context.modifiers)?context.modifiers.slice(0,40):[],calculation:(chatFields(cmd)||[]).filter(r=>['Расчёт','Формула броска','Переменные','Компоненты','Бонус экипировки'].includes(r.key)).map(r=>r.key+': '+r.value).slice(0,10)};
                 journalRecord(c,row);recordedId=id;if(tagged.formulas.length)GM_setValue('tm_journal_expected:'+id,{formulas:tagged.formulas});
             }
             GM_setValue('1d20_roll_payload', { id, ts: Date.now(), command: tagged.command });
