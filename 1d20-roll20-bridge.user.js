@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      29.15
-// @description  v29.15: manual flexible casting and temporary spell slots
+// @version      29.16
+// @description  v29.16: edition-aware metamagic selection and manual resource use
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -2250,6 +2250,49 @@
         }
         return null;
     }
+    const METAMAGIC_OPTIONS=[
+        ['careful','Осторожное заклинание',1,1,'Спасброски союзников; проверьте число целей и последствия успеха.'],
+        ['distant','Далёкое заклинание',1,1,'Увеличение дистанции заклинания.'],
+        ['empowered','Усиленное заклинание',1,1,'Переброс костей урона; можно сочетать с другой метамагией.'],
+        ['extended','Продлённое заклинание',1,1,'Удвоение подходящей длительности; в 2024 также преимущество на концентрацию.'],
+        ['heightened','Непреодолимое заклинание',3,2,'Помеха спасброску цели; проверьте редакцию и длительность эффекта.'],
+        ['quickened','Ускоренное заклинание',2,2,'Действие заменяется бонусным действием; проверьте ограничения заклинаний за ход.'],
+        ['subtle','Неуловимое заклинание',1,1,'Без В и С; в 2024 также без нерасходуемых бесплатных М.'],
+        ['twinned','Сдвоенное заклинание',0,1,'2014: подходящее заклинание на одну цель; 2024: повышение эффективного уровня для дополнительной цели.'],
+        ['seeking','Ищущее заклинание',null,1,'Переброс промаха атаки заклинанием; допускается вместе с другой метамагией.'],
+        ['transmuted','Преобразованное заклинание',null,1,'Замена подходящего типа стихийного урона.']
+    ];
+    function metamagicLimit(cl){if(!cl||cl.lvl<(cl.edition==='2024'?2:3))return 0;return 2+(cl.lvl>=10?(cl.edition==='2024'?2:1):0)+(cl.lvl>=17?(cl.edition==='2024'?2:1):0);}
+    function metamagicSelection(ids,cl){return [...new Set(Array.isArray(ids)?ids:[])].filter(id=>METAMAGIC_OPTIONS.some(o=>o[0]===id&&o[cl.edition==='2024'?3:2]!==null)).slice(0,metamagicLimit(cl));}
+    function metamagicCost(id,cl,level){const o=METAMAGIC_OPTIONS.find(x=>x[0]===id);if(!o||!metamagicLimit(cl))return null;const cost=o[cl.edition==='2024'?3:2];if(cost===0)return Number.isInteger(level)&&level>=0&&level<=9?Math.max(1,level):null;return cost;}
+    function metamagicKey(c){return 'tm_metamagic_v1:'+resourceKey(c);}
+    function metamagicClass(c){const cl=parseMulticlass(c).find(x=>x.key==='sorcerer');return cl?{...cl,edition:cl.edition||(rules2024(c)?'2024':'2014')}:null;}
+    function readMetamagic(c,cl){try{return metamagicSelection(JSON.parse(localStorage.getItem(metamagicKey(c))||'[]'),cl);}catch(_){return [];}}
+    function mountMetamagic(host,c){
+        const cl=metamagicClass(c);if(!metamagicLimit(cl))return;
+        const el=(tag,t)=>{const n=document.createElement(tag);if(t!==undefined)n.textContent=t;return n;};
+        const panel=el('details');panel.className='tm-metamagic';
+        const selected=readMetamagic(c,cl),draft=new Set(selected),pool=readResources(c).find(r=>r.id==='auto:sorcery');
+        panel.append(el('summary','Метамагия · '+selected.length+'/'+metamagicLimit(cl)+' · '+(pool?(pool.max-pool.used)+'/'+pool.max:'нет ресурса')));
+        const button=(t,fn)=>{const b=el('button',t);b.type='button';b.className='tm-rb';b.onclick=fn;return b;};
+        const current=()=>{const x=getState().activeChar;return x&&resourceKey(x)===resourceKey(c)?x:null;};
+        const editor=el('details');editor.append(el('summary','Известные варианты · '+cl.edition));
+        for(const o of METAMAGIC_OPTIONS.filter(o=>o[cl.edition==='2024'?3:2]!==null)){
+            const label=el('label'),check=el('input');check.type='checkbox';check.checked=draft.has(o[0]);check.onchange=()=>{if(check.checked&&draft.size>=metamagicLimit(cl)){check.checked=false;return alert('Лимит известных вариантов.');}if(check.checked)draft.add(o[0]);else draft.delete(o[0]);};label.append(check,document.createTextNode(' '+o[1]));editor.append(label,el('br'));
+        }
+        editor.append(button('Сохранить',()=>{const x=current();if(!x)return;const now=metamagicClass(x);if(!now||now.lvl!==cl.lvl||now.edition!==cl.edition)return alert('Класс изменился. Откройте окно заново.');if(!confirm('Сохранить известные варианты? Допустимость смены проверяет игрок.'))return;try{localStorage.setItem(metamagicKey(x),JSON.stringify(metamagicSelection([...draft],now)));renderDrawer();}catch(e){alert(e.message);}}));panel.append(editor);
+        for(const id of selected){
+            const o=METAMAGIC_OPTIONS.find(x=>x[0]===id),line=el('div');line.style.cssText='border:1px solid #7775;border-radius:6px;margin:4px 0;padding:6px';
+            const level=el('select');for(let n=0;n<=9;n++)level.add(new Option(n===0?'Заговор':n+' ур.',String(n)));
+            const cost=()=>metamagicCost(id,cl,Number(level.value)),label=el('small');
+            const change=delta=>{const x=current();if(!x)return;const now=metamagicClass(x);if(!now||now.edition!==cl.edition||!readMetamagic(x,now).includes(id))return;const n=metamagicCost(id,now,Number(level.value)),before=readResources(x),next=n&&sharedFeaturePlan(before,'auto:sorcery',delta*n);if(!next)return alert('Недостаточно очков или нечего возвращать.');try{commitManualResources(x,before,next);}catch(e){alert(e.message);}};
+            const spend=button('Потратить',()=>change(1)),refund=button('Вернуть',()=>change(-1));
+            const sync=()=>{const n=cost();label.textContent='Стоимость: '+n;spend.disabled=!pool||!n||pool.max-pool.used<n;refund.disabled=!pool||!n||pool.used<n;};level.onchange=sync;sync();
+            line.append(el('strong',o[1]),el('div',o[4]),label);if(id==='twinned'&&cl.edition!=='2024')line.append(level);
+            line.append(spend,refund,button('В чат',()=>{if(current())pushRoll('&{template:default} {{name='+o[1]+'}} {{Описание='+o[4]+'}}',o[1],'info');}));panel.append(line);
+        }
+        panel.append(el('small','Обычно один вариант на заклинание; исключения проверяет игрок. Расход не изменяет формулы, цели или действия автоматически.'));host.append(panel);
+    }
     function mountFlexibleCasting(host,c){
         const cl=parseMulticlass(c).find(x=>x.key==='sorcerer'&&x.lvl>=2);if(!cl)return;
         const actual={...cl,edition:cl.edition|| (rules2024(c)?'2024':'2014')};
@@ -2427,6 +2470,7 @@
             }
             if(slotAdmin.children.length>1)host.append(slotAdmin);
             mountFlexibleCasting(host,c);
+            mountMetamagic(host,c);
             const actions=el('div'); actions.style.cssText='display:flex;gap:4px;flex-wrap:wrap';
             actions.append(button('Авто: обновить ресурсы',()=>{ const suggested=automaticResources(c); if(confirm('Обновить классовые ресурсы и поддерживаемые ресурсы подклассов? Ручные записи сохранятся; проверьте дубликаты.')) commit(mergeAutomaticResources(rows,suggested)); }),button('+ Ресурс',()=>edit()),button('+ Ячейки',()=>{
                 const raw=prompt('Уровень ячейки (1–9)'); if(raw===null)return;
@@ -3582,7 +3626,7 @@
         const structure=rows=>JSON.stringify(rows.map(({used,...r})=>r));
         if(structure(before)!==structure(after)||before.some((r,i)=>r.id==='auto:action-surge'&&r.used!==after[i].used))return false;
         const changed=after.filter((r,i)=>r.used!==before[i].used);
-        if(changed.some(r=>/^auto:(?:race|feat)-spell:/.test(r.id)))return false;
+        if(changed.some(r=>/^auto:(?:race|feat)-spell:/.test(r.id)||r.id==='auto:sorcery'&&d.querySelector('.tm-metamagic, .tm-flexible-casting')||slotResource(r)&&d.querySelector('.tm-flexible-casting')))return false;
         if(!changed.length)return true;
         const host=d.querySelector('#tm-resources'),center=d.querySelector('.tm-combat-center');
         if(!host||!center)return false;
