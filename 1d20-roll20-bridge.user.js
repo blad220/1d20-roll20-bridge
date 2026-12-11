@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      29.10
-// @description  v29.10: configurable variable resource costs
+// @version      29.11
+// @description  v29.11: edition-aware subclass resource pools
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -2229,6 +2229,19 @@
         if(!opt){alert('Укажите уровень заклинания.');return null;}
         return {label:opt.label,baseLevel:base,castLevel:opt.n};
     }
+    function subclassResourceSpecs(g){
+        if(g.type!=='Подкласс'||!Number.isInteger(g.lvl)||g.lvl<1||g.lvl>20)return [];
+        const id=String(g.id),l=g.lvl,has=name=>g.rows.some(f=>f.name===name);
+        const spec=(key,name,max,rest,features,variable=false)=>({id:'auto:subclass:'+key,name,max,rest,used:0,features,variable});
+        const out=[];
+        if(/^fighter-(?:phb|xphb)-battle-master-(?:phb|xphb)$/.test(id)&&has('Бойова перевага')){
+            const die=l>=18?12:l>=10?10:8;
+            out.push(spec('battle-master','Кости превосходства (d'+die+')',l>=15?6:l>=7?5:4,'short',['Бойова перевага','Маневри','Варіанти маневрів']));
+        }
+        if(/^fighter-(?:phb|xphb)-arcane-archer-xge$/.test(id)&&has('Арканний постріл'))out.push(spec('arcane-archer','Магические выстрелы',2,'short',['Арканний постріл','Варіанти Арканного пострілу']));
+        if(/^warlock-(?:phb|xphb)-celestial-(?:xge|xphb)$/.test(id)&&has('Світло зцілення'))out.push(spec('celestial-healing','Исцеляющий свет (d6)',l+1,'long',['Світло зцілення'],true));
+        return out;
+    }
     function automaticResources(c) {
         const {mods} = calcStats(c);
         const out=[];
@@ -2249,6 +2262,7 @@
                 case 'warlock': add('pact','Ячейки магии договора ('+Math.min(5,Math.ceil(l/2))+' ур.)',l>=17?4:l>=11?3:l>=2?2:1,'short'); break;
             }
         }
+        for(const g of collectCharacterFeatures(c,parseMulticlass(c)))for(const {features,variable,...row} of subclassResourceSpecs(g))out.push(row);
         for(const grant of freeSpellGrants(c,calcStats(c).lvl))out.push(freeSpellResourceRow(grant));
         const luck=luckMaximum(c);if(luck)add('lucky','Lucky',luck,'long');
         ordinarySlots(parseMulticlass(c),rules2024(c)).forEach((max,i)=>{if(max>0)add("slot-"+(i+1),"Ячейки "+(i+1)+" ур.",max,"long");});
@@ -2281,7 +2295,7 @@
         }
         function draw() {
             host.replaceChildren();
-            const note=el('div','Авто — базовые классовые ресурсы (часть правил основана на 2014); обычные ячейки автоматически; Магический хитрец и Мистический рыцарь автоматически; прочие подклассы вручную. Расход ячеек при выборе заклинания.'); note.style.cssText='font-size:11px;color:#a1a1aa;margin:4px 0'; host.append(note);
+            const note=el('div','Авто — базовые классовые ресурсы (часть правил основана на 2014); обычные ячейки автоматически; Магический хитрец и Мистический рыцарь автоматически; поддерживаемые подклассы автоматически, остальные вручную. Расход ячеек при выборе заклинания.'); note.style.cssText='font-size:11px;color:#a1a1aa;margin:4px 0'; host.append(note);
             const slotAdmin=el('details');slotAdmin.className='tm-slot-admin';slotAdmin.append(el('summary','Настройка ячеек'));
             for(const r of rows) {
                 const line=el('div'); line.className='tm-resource-row';line.style.cssText='display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin:4px 0';
@@ -2291,7 +2305,7 @@
             }
             if(slotAdmin.children.length>1)host.append(slotAdmin);
             const actions=el('div'); actions.style.cssText='display:flex;gap:4px;flex-wrap:wrap';
-            actions.append(button('Авто: обновить ресурсы',()=>{ const suggested=automaticResources(c); if(confirm('Обновить базовые классовые ресурсы? Ручные записи сохранятся; проверьте дубликаты.')) commit(mergeAutomaticResources(rows,suggested)); }),button('+ Ресурс',()=>edit()),button('+ Ячейки',()=>{
+            actions.append(button('Авто: обновить ресурсы',()=>{ const suggested=automaticResources(c); if(confirm('Обновить классовые ресурсы и поддерживаемые ресурсы подклассов? Ручные записи сохранятся; проверьте дубликаты.')) commit(mergeAutomaticResources(rows,suggested)); }),button('+ Ресурс',()=>edit()),button('+ Ячейки',()=>{
                 const raw=prompt('Уровень ячейки (1–9)'); if(raw===null)return;
                 const n=Number(raw); if(!Number.isInteger(n)||n<1||n>9)return alert('Уровень от 1 до 9.');
                 const name='Ячейки '+n+' ур.'; const existing=rows.find(r=>r.name===name); if(existing)return edit(existing);
@@ -3126,6 +3140,8 @@
     function sharedFeatureResourceKey(c){return 'tm_feature_resource_links_v1:'+resourceKey(c);}
     function readSharedFeatureLinks(c){try{const x=JSON.parse(localStorage.getItem(sharedFeatureResourceKey(c))||'{}');return x&&typeof x==='object'&&!Array.isArray(x)?x:{};}catch(_){return {};}}
     function suggestedFeatureResource(g,f){
+        const subclass=subclassResourceSpecs(g).find(r=>r.features.includes(f.name));
+        if(subclass)return {id:subclass.id,cost:1,variable:subclass.variable};
         const key=String(g.id||'').replace(/-(?:x?phb)$/,''),name=featureNormalize(f.name);
         const table={
             fighter:{'друге дихання':'second-wind','сплеск дій':'action-surge','незламність':'indomitable'},
