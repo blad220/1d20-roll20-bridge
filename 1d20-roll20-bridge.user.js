@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      29.8
-// @description  v29.8: shared feature resource links and manual counters
+// @version      29.9
+// @description  v29.9: synchronized shared resource counters without drawer rebuild
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -3152,11 +3152,11 @@
         const button=(label,fn)=>{const b=el('button',label);b.type='button';b.className='tm-rb';b.onclick=fn;return b;};
         if(link){
             const label=el('small',available?available.name+' · '+(available.max-available.used)+'/'+available.max+' · цена '+cost:'Ресурс не настроен · '+link.id);label.style.flex='1';panel.append(label);
-            if(available){panel.dataset.sharedResourceId=available.id;const change=delta=>{const current=getState().activeChar;if(!current||resourceKey(current)!==resourceKey(c))return;const before=readResources(current),next=sharedFeaturePlan(before,link.id,delta);if(!next)return alert('Недостаточно ресурса или нечего возвращать.');try{commitManualResources(current,before,next);}catch(e){alert(e.message);}};
-                const minus=button('−'+cost,()=>change(cost)),plus=button('+'+cost,()=>change(-cost));minus.disabled=available.max-available.used<cost;plus.disabled=available.used<cost;panel.append(minus,plus);}
+            if(available){panel.dataset.sharedResourceId=available.id;panel.dataset.sharedResourceCost=String(cost);label.dataset.sharedResourceLabel='1';const change=delta=>{const current=getState().activeChar;if(!current||resourceKey(current)!==resourceKey(c))return;const before=readResources(current),next=sharedFeaturePlan(before,link.id,delta);if(!next)return alert('Недостаточно ресурса или нечего возвращать.');try{commitManualResources(current,before,next);}catch(e){alert(e.message);}};
+                const minus=button('−'+cost,()=>change(cost)),plus=button('+'+cost,()=>change(-cost));minus.dataset.sharedResourceSpend='1';plus.dataset.sharedResourceRefund='1';minus.disabled=available.max-available.used<cost;plus.disabled=available.used<cost;panel.append(minus,plus);}
         }
         const editor=el('details');editor.append(el('summary',link?'Связь с ресурсом':'Связать с ресурсом'));
-        const select=el('select');select.add(new Option('Без связи',''));for(const p of pool)select.add(new Option(p.name+' · '+(p.max-p.used)+'/'+p.max,p.id));if(link&&!available)select.add(new Option(link.id+' (не настроен)',link.id));select.value=link?.id||'';
+        const select=el('select');select.className='tm-shared-resource-select';select.add(new Option('Без связи',''));for(const p of pool)select.add(new Option(p.name+' · '+(p.max-p.used)+'/'+p.max,p.id));if(link&&!available)select.add(new Option(link.id+' (не настроен)',link.id));select.value=link?.id||'';
         const amount=el('input');amount.type='number';amount.min='1';amount.max='999';amount.step='1';amount.value=String(cost);amount.style.width='64px';
         editor.append(select,el('small',' Стоимость '),amount,el('div','Расход только по отдельной кнопке, не при броске.'));
         const save=button('Сохранить',()=>{const n=Number(amount.value);if(!Number.isInteger(n)||n<1||n>999)return alert('Стоимость: целое число 1–999.');const latest=readSharedFeatureLinks(c);latest[f.id]=select.value?{id:select.value,cost:n}:null;try{localStorage.setItem(sharedFeatureResourceKey(c),JSON.stringify(latest));renderDrawer();}catch(e){alert(e.message);}});
@@ -3424,13 +3424,27 @@
         const structure=rows=>JSON.stringify(rows.map(({used,...r})=>r));
         if(structure(before)!==structure(after)||before.some((r,i)=>r.id==='auto:action-surge'&&r.used!==after[i].used))return false;
         const changed=after.filter((r,i)=>r.used!==before[i].used);
-        if(changed.some(r=>/^auto:(?:race|feat)-spell:/.test(r.id)||[...d.querySelectorAll('[data-shared-resource-id]')].some(n=>n.dataset.sharedResourceId===r.id)))return false;
+        if(changed.some(r=>/^auto:(?:race|feat)-spell:/.test(r.id)))return false;
         if(!changed.length)return true;
         const host=d.querySelector('#tm-resources'),center=d.querySelector('.tm-combat-center');
         if(!host||!center)return false;
         const counters=[...center.querySelectorAll('[data-tm-resource-counter]')];
         if(changed.some(r=>counters.filter(n=>n.dataset.tmResourceCounter===r.id).length!==1))return false;
         const pools=spellSlotOptions(latest,1).filter(o=>o.max);
+        const sharedPanels=[...d.querySelectorAll('[data-shared-resource-id]')];
+        for(const panel of sharedPanels){
+            const r=changed.find(x=>x.id===panel.dataset.sharedResourceId);if(!r)continue;
+            const cost=Number(panel.dataset.sharedResourceCost),label=panel.querySelector('[data-shared-resource-label]'),spend=panel.querySelector('[data-shared-resource-spend]'),refund=panel.querySelector('[data-shared-resource-refund]');
+            if(!Number.isInteger(cost)||cost<1||!label||!spend||!refund)return false;
+        }
+        for(const panel of sharedPanels){
+            const r=changed.find(x=>x.id===panel.dataset.sharedResourceId);if(!r)continue;
+            const cost=Number(panel.dataset.sharedResourceCost),left=r.max-r.used;
+            panel.querySelector('[data-shared-resource-label]').textContent=r.name+' · '+left+'/'+r.max+' · цена '+cost;
+            panel.querySelector('[data-shared-resource-spend]').disabled=left<cost;
+            panel.querySelector('[data-shared-resource-refund]').disabled=r.used<cost;
+        }
+        for(const select of d.querySelectorAll('.tm-shared-resource-select'))for(const option of select.options){const r=changed.find(x=>x.id===option.value);if(r)option.textContent=r.name+' · '+(r.max-r.used)+'/'+r.max;}
         for(const r of changed){
             const row=counters.find(n=>n.dataset.tmResourceCounter===r.id),left=r.max-r.used;
             row.children[1].textContent=left+'/'+r.max;row.children[2].disabled=left===0;row.children[3].disabled=left===r.max;
