@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      29.4
-// @description  v29.4: edition-aware slots and permanent feat benefits
+// @version      29.5
+// @description  v29.5: edition-aware resources and partial rest recovery
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -2149,7 +2149,7 @@
         try { const a=JSON.parse(localStorage.getItem(resourceKey(c))||'[]'); return Array.isArray(a) ? a.filter(r=>r && typeof r.id==='string' && typeof r.name==='string' && Number.isInteger(r.max) && r.max>=1 && r.max<=999 && ['short','long','manual'].includes(r.rest)).map(r=>({...r, used:Math.max(0,Math.min(r.max,Number.isInteger(r.used)?r.used:0))})) : []; } catch(e) { return []; }
     }
     function restResources(rows, kind) {
-        return rows.map(r => ({...r, used: r.rest==='short' || (kind==='long' && r.rest==='long') ? 0 : r.used}));
+        return rows.map(r => ({...r, used: r.rest==='short' || (kind==='long' && r.rest==='long') ? 0 : kind==='short'&&r.rest==='long'&&Number.isInteger(r.shortRecover)&&r.shortRecover>0?Math.max(0,r.used-r.shortRecover):r.used}));
     }
     // Base class slots plus exact 1d20 third-caster tables for supported subclasses.
     const SLOT_TABLE = [[],[2],[3],[4,2],[4,3],[4,3,2],[4,3,3],[4,3,3,1],[4,3,3,2],[4,3,3,3,1],[4,3,3,3,2],[4,3,3,3,2,1],[4,3,3,3,2,1],[4,3,3,3,2,1,1],[4,3,3,3,2,1,1],[4,3,3,3,2,1,1,1],[4,3,3,3,2,1,1,1],[4,3,3,3,2,1,1,1,1],[4,3,3,3,3,1,1,1,1],[4,3,3,3,3,2,1,1,1],[4,3,3,3,3,2,2,1,1]];
@@ -2204,18 +2204,20 @@
     function automaticResources(c) {
         const {mods} = calcStats(c);
         const out=[];
-        const add=(key,name,max,rest)=>out.push({id:'auto:'+key,name,max,rest,used:0});
+        const modern=rules2024(c);
+        const add=(key,name,max,rest,shortRecover=0)=>out.push({id:'auto:'+key,name,max,rest,used:0,...(shortRecover?{shortRecover}:{})});
         for (const {key,lvl:l} of parseMulticlass(c)) {
             if (!Number.isInteger(l)||l<1||l>20) continue;
             switch(key) {
-                case 'barbarian': if(l<20) add('rage','Ярость',l>=17?6:l>=12?5:l>=6?4:l>=3?3:2,'long'); break;
+                case 'barbarian': if(modern||l<20) add('rage','Ярость',l>=17?6:l>=12?5:l>=6?4:l>=3?3:2,'long',modern?1:0); if(modern&&l>=15)add('persistent-rage','Неугасимая ярость (вручную)',1,'long'); break;
                 case 'bard': add('inspiration','Вдохновение барда',Math.max(1,mods.cha),l>=5?'short':'long'); break;
-                case 'cleric': if(l>=2) add('cleric-channel','Божественный канал (жрец)',l>=18?3:l>=6?2:1,'short'); break;
-                case 'druid': if(l>=2 && l<20) add('wild-shape','Дикий облик',2,'short'); break;
-                case 'fighter': add('second-wind','Второе дыхание',1,'short'); if(l>=2) add('action-surge','Всплеск действий',l>=17?2:1,'short'); if(l>=9) add('indomitable','Несгибаемый',l>=17?3:l>=13?2:1,'long'); break;
-                case 'monk': if(l>=2) add('ki','Ци',l,'short'); break;
-                case 'paladin': add('lay-on-hands','Наложение рук (ОЗ)',5*l,'long'); if(l>=3) add('paladin-channel','Божественный канал (паладин)',1,'short'); break;
-                case 'sorcerer': if(l>=2) add('sorcery','Единицы чародейства',l,'long'); break;
+                case 'cleric': if(l>=2) add('cleric-channel','Божественный канал (жрец)',modern?(l>=18?4:l>=6?3:2):(l>=18?3:l>=6?2:1),modern?'long':'short',modern?1:0); break;
+                case 'druid': if(l>=2 && (modern||l<20)) add('wild-shape','Дикий облик',modern?(l>=17?4:l>=6?3:2):2,modern?'long':'short',modern?1:0); break;
+                case 'fighter': add('second-wind','Второе дыхание',modern?(l>=10?4:l>=4?3:2):1,modern?'long':'short',modern?1:0); if(l>=2) add('action-surge','Всплеск действий',l>=17?2:1,'short'); if(l>=9) add('indomitable','Несгибаемый',l>=17?3:l>=13?2:1,'long'); break;
+                case 'monk': if(l>=2){add('ki',modern?'Очки концентрации':'Ци',l,'short');if(modern)add('uncanny-metabolism','Необычный метаболизм (вручную)',1,'long');} break;
+                case 'paladin': add('lay-on-hands','Наложение рук (ОЗ)',5*l,'long'); if(l>=3) add('paladin-channel','Божественный канал (паладин)',modern?(l>=11?3:2):1,modern?'long':'short',modern?1:0); break;
+                case 'sorcerer': if(l>=2) add('sorcery','Единицы чародейства',l,'long');if(modern){add('innate-sorcery','Врождённое чародейство',2,'long');if(l>=5)add('sorcerous-restoration','Чародейское восстановление (вручную)',1,'long');}break;
+                case 'wizard': add('arcane-recovery','Магическое восстановление',1,'long');break;
                 case 'warlock': add('pact','Ячейки магии договора ('+Math.min(5,Math.ceil(l/2))+' ур.)',l>=17?4:l>=11?3:l>=2?2:1,'short'); break;
             }
         }
@@ -2254,7 +2256,7 @@
             const slotAdmin=el('details');slotAdmin.className='tm-slot-admin';slotAdmin.append(el('summary','Настройка ячеек'));
             for(const r of rows) {
                 const line=el('div'); line.className='tm-resource-row';line.style.cssText='display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin:4px 0';
-                const label=el('span',r.name+' · '+(r.max-r.used)+'/'+r.max+' ('+({short:'КО/ДО',long:'ДО',manual:'вручную'}[r.rest])+')'); label.style.flex='1 1 120px';
+                const label=el('span',r.name+' · '+(r.max-r.used)+'/'+r.max+' ('+(r.shortRecover&&r.rest==='long'?'КО +'+r.shortRecover+' / ДО':({short:'КО/ДО',long:'ДО',manual:'вручную'}[r.rest]))+')'); label.style.flex='1 1 120px';
                 const change=delta=>{const latest=readResources(c),next=latest.map(x=>x.id===r.id?{...x,used:Math.max(0,Math.min(x.max,x.used+delta))}:x);try{commitManualResources(c,latest,next);}catch(e){alert('Не удалось изменить ресурс: '+e.message);}};
                 line.append(label,button('−',()=>change(1),r.used>=r.max),button('+',()=>change(-1),r.used===0),button('✎',()=>edit(r),r.id.startsWith('auto:')),button('×',()=>{if(confirm('Удалить ресурс «'+r.name+'»?'))commit(rows.filter(x=>x.id!==r.id));})); const meter=el('div'),fill=el('i');meter.className='tm-resource-meter';fill.style.width=(100*(r.max-r.used)/Math.max(1,r.max))+'%';meter.append(fill);line.append(meter);(slotResource(r)?slotAdmin:host).append(line);
             }
@@ -2322,11 +2324,13 @@
             if(!confirm(long?'Подтвердите завершённый долгий отдых (не чаще одного раза за 24 часа; условия проверяет игрок).':'Подтвердите завершённый короткий отдых.'))return;
             const raw=prompt('Фактическая длительность отдыха в минутах (минимум '+min+')',String(min));if(raw===null)return;
             const minutes=Number(raw);if(!Number.isInteger(minutes)||minutes<min||minutes>1440)return alert('Недопустимая длительность.');
-            const pools=readHitDice(c);let remaining=hitDiceBudget(pools);
+            const pools=readHitDice(c);let remaining=rules2024(c)?pools.reduce((n,p)=>n+p.used,0):hitDiceBudget(pools);
             if(long){for(const p of pools){const max=Math.min(p.used,remaining);if(max<=0)continue;const raw=prompt('Восстановить d'+p.die+' (0–'+max+'). Остаток лимита: '+remaining,String(max));if(raw===null)return;const n=Number(raw);if(!/^\d+$/.test(raw.trim())||!Number.isInteger(n)||n<0||n>max)return alert('Недопустимое количество. Отдых отменён.');p.used-=n;remaining-=n;}}
             let effects=readEffects(c);if(effects.effects.length&&confirm('Уменьшить остаток механических эффектов на время отдыха?'))effects=expireRestEffects(effects,minutes);
             if(long&&effects.effects.some(e=>e.concentration)&&confirm('Прекратить собственную концентрацию (например, из-за сна)?'))effects={...effects,effects:effects.effects.filter(e=>!e.concentration)};
-            const entries=[[componentUsageKey(c),restComponentUsage(c,kind)],[resourceKey(c),restResources(readResources(c),kind)],[effectKey(c),effects],[hitDiceKey(c),diceStorage(pools)],[turnKey(c),normalizeTurn({speed:readTurn(c).speed})]];
+            let restoredResources=restResources(readResources(c),kind);
+            if(!long){const wizard=parseMulticlass(c).find(x=>x.key==='wizard'),recovery=restoredResources.find(x=>x.id==='auto:arcane-recovery');if(wizard&&recovery&&recovery.used<recovery.max){const eligible=restoredResources.filter(x=>/^Ячейки [1-5] ур\.$/.test(x.name)&&x.used>0);if(eligible.length&&confirm('Применить магическое восстановление? Лимит уровней ячеек: '+Math.ceil(wizard.lvl/2))){let budget=Math.ceil(wizard.lvl/2),recovered=0;for(const slot of eligible){const level=Number(slot.name.match(/\d/)[0]),max=Math.min(slot.used,Math.floor(budget/level));if(!max)continue;const raw=prompt('Восстановить ячейки '+level+' ур. (0–'+max+')','0');if(raw===null)return;if(!/^\d+$/.test(raw.trim())||Number(raw)>max)return alert('Недопустимое количество. Отдых отменён.');const n=Number(raw);slot.used-=n;budget-=n*level;recovered+=n;}if(recovered)recovery.used++;}}}
+            const entries=[[componentUsageKey(c),restComponentUsage(c,kind)],[resourceKey(c),restoredResources],[effectKey(c),effects],[hitDiceKey(c),diceStorage(pools)],[turnKey(c),normalizeTurn({speed:readTurn(c).speed})]];
             if(long){const conditions=readConditions(c);if(conditions.exhaustion>0&&confirm('Персонаж ел и пил: снять 1 уровень истощения?'))conditions.exhaustion--;entries.push([conditionKey(c),conditions]);const restored=effectiveHealth(s,conditions.exhaustion,c);entries.push([healthKey(c),{...restored,hp:restored.max,temp:0,success:0,failure:0}]);}
             commit(entries);
         }
