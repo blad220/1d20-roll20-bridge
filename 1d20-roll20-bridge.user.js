@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      30.1
-// @description  v30.1: linked Roll20 dice modifiers with explicit application
+// @version      30.2
+// @description  v30.2: explicit minimum die values in combat journal
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -1253,6 +1253,12 @@
         const parts=journalEvaluatedTerms(formula,dice,total);if(!parts)return null;
         return journalRerollRecalculate(parts,changes,total);
     }
+    function journalDiceMinimum(plan,prior,indices,minimum){
+        if(!plan||!Array.isArray(plan.cells)||!Array.isArray(prior)||!Array.isArray(indices)||!indices.length||!Number.isInteger(minimum)||minimum<2)return null;
+        const seen=new Set(prior.map(x=>x.index)),changes=[...prior];
+        for(const index of indices){const cell=plan.cells[index];if(!Number.isInteger(index)||!cell||seen.has(index)||cell.sign!==1||minimum>cell.sides)return null;seen.add(index);if(cell.value<minimum)changes.push({index,value:minimum,kind:'minimum'});}
+        return changes.length>prior.length?changes:null;
+    }
     function linkedJournalRerollChanges(plan,prior,indices,formulas,values){
         if(!Array.isArray(indices)||!indices.length||!Array.isArray(formulas)||formulas.length!==indices.length)return null;
         const changes=[...prior],seen=new Set(prior.map(x=>x.index));
@@ -1270,7 +1276,7 @@
         if(!/^(?:урон|дополнительный урон|доп\.\s*кости крита|шкода|пошкодження|damage|extra damage)(?:\s|$|[:(])/iu.test(label))return null;
         const cha=Number(calcStats(c).mods.cha);
         if(!Number.isFinite(cha))return null;
-        const limit=Math.max(1,Math.trunc(cha)),used=Object.values(row.rerolls||{}).reduce((n,x)=>n+(Array.isArray(x)?x.length:0),0);
+        const limit=Math.max(1,Math.trunc(cha)),used=Object.values(row.rerolls||{}).reduce((n,x)=>n+(Array.isArray(x)?x.filter(v=>v.kind!=='minimum').length:0),0);
         const pool=readResources(c).find(x=>x.id==='auto:sorcery');
         return {limit,remaining:Math.max(0,limit-used),available:pool?Math.max(0,pool.max-pool.used):null,indices:plan.cells.map((cell,index)=>({cell,index})).filter(x=>x.cell.sign===1&&!prior.some(p=>p.index===x.index)).sort((a,b)=>(b.cell.sides+1)/2-b.cell.value-((a.cell.sides+1)/2-a.cell.value)).map(x=>x.index)};
     }
@@ -1539,6 +1545,23 @@
                 check.onchange=()=>{if(check.checked)selected.add(index);else selected.delete(index);};
                 label.append(check,document.createTextNode(' d'+cell.sides+': '+dice[index].value+(cell.value!==dice[index].value?' → '+cell.value:'')+(cell.dropped?' (отброшен)':'')));panel.append(label);inputs.push(check);
             });
+            const minimumBox=el('details');minimumBox.style.cssText='width:100%;border:1px solid #8885;border-radius:6px;padding:5px';
+            minimumBox.append(el('summary','Минимум на кубиках'),el('small','Выберите кости. Это поправка к значению, не новый бросок. Применимость способности проверяет игрок.'));
+            const applyMinimum=(minimum,indices,reason)=>{
+                const active=getState().activeChar,rows=journalRows(k),latest=rows.find(x=>x.id===row.id);
+                if(!active||journalKey(active)!==k||battleState(k).current!==battleOf(row)||!latest||latest.formulas?.[i]!==formula||JSON.stringify(latest.rerolls?.[i]||[])!==JSON.stringify(prior)||String(latest.overrides?.[i])!==String(fresh.overrides?.[i])||JSON.stringify(GM_getValue('tm_journal_dice:'+row.id,{})[i])!==JSON.stringify(dice)||String(GM_getValue('tm_journal_result:'+row.id,{})[i])!==String(raw))return alert('Запись изменилась. Откройте заново.');
+                const changes=journalDiceMinimum(plan,prior,indices,minimum),next=changes&&journalRerollPlan(formula,dice,total,changes);
+                if(!next)return alert('Нет подходящих неизменённых костей ниже минимума.');
+                if(!confirm(reason+': '+changes.slice(prior.length).map(x=>'кость '+(x.index+1)+': '+plan.cells[x.index].value+' → '+x.value).join(', ')+'; итог '+plan.total+' → '+next.total+'?'))return;
+                journalWrite(k,rows.map(x=>x.id===row.id?{...x,rerolls:{...x.rerolls,[i]:changes},overrides:{...x.overrides,[i]:String(next.total)},resultEdits:journalResultHistory(x,i,plan.total,next.total,reason)}:x));mountJournal(host,c);
+            };
+            minimumBox.append(make('Задать минимум выбранным',()=>{if(!selected.size)return alert('Выберите кости.');const v=prompt('Минимум (целое число от 2)','3');if(v===null)return;if(!/^\d+$/.test(v.trim()))return alert('Введите целое число.');applyMinimum(Number(v),[...selected],'Минимум на кубиках');}));
+            if(plan.cells.some(x=>x.sides===20)&&/^(?:1?d20|2d20k[hl]1)(?:[+-]|$)/i.test(String(formula).replace(/\s+/g,''))&&row.phase!=='attack'&&row.phase!=='damage'){
+                minimumBox.append(make('Reliable Talent · минимум 10',()=>{const indices=plan.cells.map((x,j)=>({x,j})).filter(({x,j})=>x.sides===20&&!x.dropped&&x.sign===1&&x.value<10&&!prior.some(p=>p.index===j)).map(({j})=>j);if(!indices.length)return alert('Нет подходящего d20.');if(confirm('Только проверка характеристики с применимым владением. Не спасбросок или атака. Убедитесь, что минимум ещё не учтён.'))applyMinimum(10,indices,'Reliable Talent');}));
+            }
+            const weaponIndices=row.phase==='damage'?journalWeaponDiceIndices(formula,row.weaponDice,plan.cells):[];
+            if(weaponIndices.length)minimumBox.append(make('Great Weapon Fighting (2024) · минимум 3',()=>{const indices=weaponIndices.filter(j=>plan.cells[j].value<3&&!prior.some(p=>p.index===j));if(!indices.length)return alert('Нет подходящих костей.');if(confirm('Проверьте стиль боя и атаку подходящим оружием в двух руках. Применить только к базовым костям оружия?'))applyMinimum(3,indices,'Great Weapon Fighting (2024)');}));
+            panel.append(minimumBox);
             const adviceList=collectJournalDiceAdvice(c,fresh,i,formula,plan,prior),refreshers=[];
             if(adviceList.length){
                 const abilities=el('div');abilities.style.cssText='width:100%;display:grid;gap:5px';
@@ -1591,10 +1614,10 @@
                 const next=journalRerollPlan(formula,dice,total,changes);if(!next)return alert('Недопустимый результат.');
                 const rows=journalRows(k),latest=rows.find(x=>x.id===row.id);if(!latest||JSON.stringify(latest.rerolls?.[i]||[])!==JSON.stringify(prior)||String(latest.overrides?.[i])!==String(fresh.overrides?.[i]))return alert('Запись изменилась. Откройте заново.');
                 journalWrite(k,rows.map(x=>x.id===row.id?{...x,rerolls:{...x.rerolls,[i]:changes},overrides:{...x.overrides,[i]:String(next.total)},resultEdits:journalResultHistory(x,i,plan.total,next.total,'Ручной переброс',null)}:x));mountJournal(host,c);
-            }),make('Отменить перебросы',()=>{const rows=journalRows(k),latest=rows.find(x=>x.id===row.id);if(!latest||!latest.rerolls?.[i]?.length||!confirm('Вернуть исходный результат Roll20?'))return;const rerolls={...latest.rerolls},overrides={...latest.overrides};delete rerolls[i];delete overrides[i];journalWrite(k,rows.map(x=>x.id===row.id?{...x,rerolls,overrides,resultEdits:journalResultHistory(x,i,x.overrides?.[i]??total,total,'Отмена перебросов')}:x));mountJournal(host,c);}),el('small','Примените подтверждённый результат Roll20 или внесите его вручную. Ресурсы и допустимость контролирует игрок.'));
+            }),make('Отменить изменения костей',()=>{const rows=journalRows(k),latest=rows.find(x=>x.id===row.id);if(!latest||!latest.rerolls?.[i]?.length||!confirm('Вернуть исходный результат Roll20?'))return;const rerolls={...latest.rerolls},overrides={...latest.overrides};delete rerolls[i];delete overrides[i];journalWrite(k,rows.map(x=>x.id===row.id?{...x,rerolls,overrides,resultEdits:journalResultHistory(x,i,x.overrides?.[i]??total,total,'Отмена перебросов')}:x));mountJournal(host,c);}),el('small','Примените подтверждённый результат Roll20 или внесите его вручную. Ресурсы и допустимость контролирует игрок.'));
             line.append(panel);
         };
-        if(row.rerolls?.[i]?.length){const note=el('small','Переброс: '+row.rerolls[i].map(x=>'кость '+(x.index+1)+' → '+x.value).join(' · '));line.append(note);}
+        if(row.rerolls?.[i]?.length){const note=el('small','Изменения костей: '+row.rerolls[i].map(x=>(x.kind==='minimum'?'минимум · ':'переброс · ')+'кость '+(x.index+1)+' → '+x.value).join(' · '));line.append(note);}
     }
     function mountJournal(host,c,updateStatus=true){
         rememberJournalScroll(host);host.dataset.density=journalPrefs.density==='expanded'?'expanded':'compact';host.dataset.formulas=journalPrefs.formulas===false?'hide':'show';host.dataset.meta=journalPrefs.meta===false?'hide':'show';const disclosureKey=journalKey(c),previousDisclosure=host.querySelector('.tm-journal-disclosure'),wasOpen=previousDisclosure?.dataset.owner===disclosureKey?previousDisclosure.open:readJournalDisclosure(disclosureKey),settingsOpen=host.querySelector('.tm-journal-settings')?.open??false;host.replaceChildren();const el=(tag,t,cls)=>{const n=document.createElement(tag);if(t!==undefined)n.textContent=t;if(cls)n.className=cls;return n;};
