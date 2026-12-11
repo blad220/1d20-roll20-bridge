@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      30.5
-// @description  v30.5: combined dice and total recalculation
+// @version      30.6
+// @description  v30.6: contextual journal modifier suggestions
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -1452,6 +1452,21 @@
     const value=Number(raw);if(!Number.isSafeInteger(value)||value<range[0]||value>range[1]||!Number.isFinite(base)||mode!=='add')return null;
     return {value,total:base+value};
 }
+    function journalContextSuggestions(kind,classes,modern,groups,resources,gear,mods,checks,calculation){
+        const out=[],add=(id,name,formula,mode,hint,resource)=>{const pool=resources.find(r=>r.id===resource);out.push({id,name,formula,mode,hint,resource:pool?Math.max(0,pool.max-pool.used)+'/'+pool.max:''});};
+        const fighter=classes.find(x=>x.key==='fighter');
+        if(kind==='check'&&modern&&fighter?.lvl>=2)add('tactical-mind','Тактический разум','1d10','add','После проваленной проверки; Второе дыхание расходуется только при успехе после прибавления.','auto:second-wind');
+        const artificer=classes.find(x=>x.key==='artificer');
+        if(['check','save'].includes(kind)&&artificer?.lvl>=7&&Number.isInteger(mods.int)&&mods.int>0)add('flash','Вспышка гениальности',String(mods.int),'add','Проверьте условия реакции и оставшиеся применения; ресурс вручную.','auto:flash-of-genius');
+        const soul=groups.find(g=>/^rogue-(?:phb|xphb)-soulknife-(?:tce|xphb)$/.test(g.id));
+        if(kind==='check'&&soul){const die=soul.lvl>=17?12:soul.lvl>=11?10:soul.lvl>=5?8:6;add('psi','Псионически усиленный хист','1d'+die,'add','После проваленной проверки с владением; проверьте, изменился ли исход.','auto:subclass:soulknife');}
+        const divine=groups.find(g=>/^sorcerer-(?:phb|xphb)-divine-soul-xge$/.test(g.id));
+        if(divine&&['attack','save'].includes(kind))add('favored','Благосклонность богов','2d4','add','После промаха или проваленного спасброска; восстановление после отдыха, отметка вручную.','auto:subclass:favored-by-gods');
+        if(checks.inspiration&&['check','save','attack'].includes(kind)&&!/Вдохновение|Bardic Inspiration/i.test(calculation))add('inspiration','Вдохновение барда','1d'+checks.inspiration,'add','Только если вдохновение получено и ещё не использовано; не расходует ресурс выдающего барда.');
+        for(const item of gear){if(kind==='attack'&&/^clockwork-amulet(?:-|$)/i.test(item.slug))add('amulet:'+item.id,item.name,'','reference','Амулет выбирается до броска атаки: натуральный результат 10 вместо броска. Не изменяет уже сделанный бросок. '+(item.charges||''));}
+        if(kind==='damage'){add('resistance','Сопротивление','2','divide','Только для подходящего типа урона; не применяйте ко всему смешанному урону.');add('vulnerability','Уязвимость','2','multiply','Только для подходящего типа урона.');add('immunity','Иммунитет','0','set','Только для подходящего типа урона.');}
+        return out;
+    }
     function mountJournalModifierPresets(panel,c,k,row,i,formula,host,make,el){
         const block=el('details');block.style.cssText='width:100%;border:1px solid #8885;border-radius:6px;padding:5px';
         block.append(el('summary','Конструктор модификаторов'));
@@ -1498,6 +1513,10 @@
                 const updated=journalAppendTotal(x,i,formula,{name:meta.name+' · '+meta.resolved,mode:'add',operand:result.value,source:source.id});if(!updated)return alert('Сначала очистите старую ручную поправку.');journalWrite(k,rows.map(x=>x.id===row.id?updated:x));mountJournal(host,c);
             }));
         }),pending);
+        const suggested=el('details');suggested.style.cssText='width:100%;border:1px solid #8885;border-radius:6px;padding:5px';
+        const classes=parseMulticlass(c),equipment=readEquipment(c),gear=inventoryItems(c).filter(item=>equipment.enabled&&[equipment.main,equipment.off,equipment.armor,...equipment.extra].includes(item.eqId)).filter(item=>{const v=equipment.config[item.eqId];return v&&(!v.requiresAttunement||v.attuned);}).map(item=>{const v=equipment.config[item.eqId];return {id:item.eqId,name:item.name,slug:itemReferenceSlug(item),charges:v.chargeMax?'Заряды: '+v.charges+'/'+v.chargeMax:''};});
+        const suggestions=journalContextSuggestions(kind,classes,rules2024(c),collectCharacterFeatures(c,classes),readResources(c),gear,calcStats(c).mods,readChecks(c),(row.calculation||[]).join(' '));
+        if(suggestions.length){suggested.append(el('summary','Подходящие модификаторы · '+suggestions.length));for(const item of suggestions){const entry=el('div');entry.style.cssText='display:grid;gap:3px;padding:4px 0;border-bottom:1px solid #8883';entry.append(el('strong',item.name),el('small',item.hint+(item.resource?' · Доступно: '+item.resource:'')));if(item.mode!=='reference')entry.append(make('Выбрать · '+item.formula,()=>{select.value='';name.value=item.name;expression.value=item.formula;phase.value=kind||'all';mode.value=item.mode;block.open=true;refresh();}));suggested.append(entry);}panel.append(suggested);}
         reload();panel.append(block);mountFormulaHelp(expression,c);refresh();
     }
     function mountJournalNamedAdjustment(panel,c,k,row,i,formula,host,make,el){
