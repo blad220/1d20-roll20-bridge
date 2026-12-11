@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      29.6
-// @description  v29.6: racial spell grants and manual free-cast counters
+// @version      29.7
+// @description  v29.7: independent racial and feat free-cast sources
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -1512,15 +1512,34 @@
     // Read only the native summary, never the bridge's own generated text.
     // Only explicit, supported racial grants; selected class spells do not imply free casts.
     function racialSpellGrants(c,lvl){
-        if(c?.raceSlug!=='elf-xphb')return [];
-        const table={'high-elf':['detect-magic-xphb','misty-step-xphb'],'wood-elf':['longstrider-xphb','pass-without-trace-xphb'],drow:['faerie-fire-xphb','darkness-xphb']};
-        const pair=table[c.raceLineage];if(!pair)return [];
-        return pair.flatMap((slug,i)=>lvl>=3+i*2?[{slug,level:i+1,ability:validStat(c.raceSpellAb)?c.raceSpellAb:null,resourceId:'auto:race-spell:'+slug}]:[]);
+        const lineage=String(c?.raceLineage||'').toLowerCase(),race=c?.raceSlug;
+        const pair=race==='elf-xphb'?({'high-elf':['detect-magic','misty-step'],'wood-elf':['longstrider','pass-without-trace'],drow:['faerie-fire','darkness']}[lineage]):race==='tiefling-xphb'?({abyssal:['ray-of-sickness','hold-person'],chthonic:['false-life','ray-of-enfeeblement'],infernal:['hellish-rebuke','darkness']}[lineage]):race==='aasimar-xphb'?null:null;
+        const out=(pair||[]).flatMap((name,i)=>lvl>=3+i*2?[{slug:name+'-xphb',level:i+1}]:[]);
+        if(race==='dwarf-xphb')return [];
+        return out.map(g=>({...g,ability:validStat(c.raceSpellAb)?c.raceSpellAb:null,source:'Родословная',resourceId:'auto:race-spell:'+g.slug}));
     }
+    function featFreeSpellGrants(c){
+        const owned=selectedFeatSlugs(c),out=[];
+        const eligible=owned.filter(x=>/^(?:magic-initiate(?:-[a-z]+)?|fey-touched|shadow-touched)-xphb$/.test(x));
+        const candidates=[...asArray(c.raceFeatSpells),...asArray(c.bgFeatSpells),...asArray(c.featSpellBlock)];
+        for(const feat of eligible){
+            const kind=feat.startsWith('magic-initiate')?'magic-initiate':feat.startsWith('fey-touched')?'fey-touched':'shadow-touched';
+            const source=kind==='magic-initiate'?'Magic Initiate':kind==='fey-touched'?'Fey Touched':'Shadow Touched';
+            const fixed=kind==='fey-touched'?'misty-step-xphb':kind==='shadow-touched'?'invisibility-xphb':null;
+            const selected=candidates.filter(sp=>sp&&typeof sp==='object'&&[sp.featSlug,sp.featKey,sp.feat,sp.sourceFeat].some(v=>v===feat));
+            const first=[...new Set(selected.filter(sp=>SPELL_CATALOG[sp.slug]?.level===1).map(sp=>sp.slug))];
+            const slugs=[...(fixed?[fixed]:[]),...(first.length===1?first:[])];
+            for(const slug of slugs){const sp=selected.find(x=>x.slug===slug),ability=sp?.ability||sp?.spellcastingAbility;out.push({slug,level:SPELL_CATALOG[slug]?.level,ability:validStat(ability)?ability:null,source,resourceId:'auto:feat-spell:'+feat+':'+slug});}
+        }
+        return [...new Map(out.map(g=>[g.resourceId,g])).values()];
+    }
+    function freeSpellGrants(c,lvl){return [...racialSpellGrants(c,lvl),...featFreeSpellGrants(c)];}
+    function freeSpellResourceRow(grant){return {id:grant.resourceId,name:grant.source+': '+(SPELL_CATALOG[grant.slug]?.name||grant.slug),max:1,used:0,rest:'long'};}
     function racialSpellResourceMarkup(c,slug,lvl){
-        const grant=racialSpellGrants(c,lvl).find(x=>x.slug===slug);if(!grant)return '';
-        const row=readResources(c).find(r=>r.id===grant.resourceId),left=row?row.max-row.used:1,max=row?.max||1;
-        return '<div class="tm-racial-spell-resource" style="display:flex;align-items:center;gap:4px;flex-wrap:wrap"><small style="flex:1">Родословная · бесплатно '+left+'/'+max+' · ДО</small><button type="button" class="tm-rb" data-racial-spell="'+esc(slug)+'" data-racial-delta="1" '+(!left?'disabled':'')+' title="Отметить бесплатное применение; бросок не отправляется">−</button><button type="button" class="tm-rb" data-racial-spell="'+esc(slug)+'" data-racial-delta="-1" '+(left===max?'disabled':'')+' title="Вернуть применение">+</button></div>';
+        return freeSpellGrants(c,lvl).filter(x=>x.slug===slug).map(grant=>{
+            const row=readResources(c).find(r=>r.id===grant.resourceId),left=row?row.max-row.used:1,max=row?.max||1;
+            return '<div class="tm-racial-spell-resource" style="display:flex;align-items:center;gap:4px;flex-wrap:wrap"><small style="flex:1">'+esc(grant.source)+' · бесплатно '+left+'/'+max+' · ДО</small><button type="button" class="tm-rb" data-racial-spell="'+esc(grant.resourceId)+'" data-racial-delta="1" '+(!left?'disabled':'')+' title="Отметить бесплатное применение; бросок не отправляется">−</button><button type="button" class="tm-rb" data-racial-spell="'+esc(grant.resourceId)+'" data-racial-delta="-1" '+(left===max?'disabled':'')+' title="Вернуть применение">+</button></div>';
+        }).join('');
     }
     function collectCharacterSpells(activeChar,classes=parseMulticlass(activeChar),lvl=calcStats(activeChar).lvl){
         // Собираем заклинания из всех возможных полей основного объекта и массива multiclass
@@ -1533,7 +1552,7 @@
         const appendGrant=(slug,ability,sourceClass)=>{
             if(Object.hasOwn(SPELL_CATALOG,slug))grantedSpells.push({slug,ability,sourceClass});
         };
-        for(const grant of racialSpellGrants(activeChar,lvl))appendGrant(grant.slug,grant.ability);
+        for(const grant of freeSpellGrants(activeChar,lvl))appendGrant(grant.slug,grant.ability);
         for(const grant of asArray(activeChar.featGrantsSnap)){
             const source=classes.find(cl=>grant.id==='sub:'+cl.slug||grant.id==='sub:'+cl.key+'-xphb'||grant.id==='sub:'+cl.key+'-phb');
             if(!grant.sub||!source)continue;
@@ -2230,7 +2249,7 @@
                 case 'warlock': add('pact','Ячейки магии договора ('+Math.min(5,Math.ceil(l/2))+' ур.)',l>=17?4:l>=11?3:l>=2?2:1,'short'); break;
             }
         }
-        for(const grant of racialSpellGrants(c,calcStats(c).lvl))out.push({id:grant.resourceId,name:'Родословная: '+(SPELL_CATALOG[grant.slug]?.name||grant.slug),max:1,used:0,rest:'long'});
+        for(const grant of freeSpellGrants(c,calcStats(c).lvl))out.push(freeSpellResourceRow(grant));
         const luck=luckMaximum(c);if(luck)add('lucky','Lucky',luck,'long');
         ordinarySlots(parseMulticlass(c),rules2024(c)).forEach((max,i)=>{if(max>0)add("slot-"+(i+1),"Ячейки "+(i+1)+" ур.",max,"long");});
         return [...new Map(out.map(r=>[r.id,r])).values()];
@@ -3365,7 +3384,7 @@
         const structure=rows=>JSON.stringify(rows.map(({used,...r})=>r));
         if(structure(before)!==structure(after)||before.some((r,i)=>r.id==='auto:action-surge'&&r.used!==after[i].used))return false;
         const changed=after.filter((r,i)=>r.used!==before[i].used);
-        if(changed.some(r=>r.id.startsWith('auto:race-spell:')))return false;
+        if(changed.some(r=>/^auto:(?:race|feat)-spell:/.test(r.id)))return false;
         if(!changed.length)return true;
         const host=d.querySelector('#tm-resources'),center=d.querySelector('.tm-combat-center');
         if(!host||!center)return false;
@@ -5459,7 +5478,7 @@
             const next=changeSlotUsage(rows,b.dataset.slotId,delta);
             try{commitManualResources(activeChar,rows,next);}catch(e){alert('Не удалось изменить ячейку: '+e.message);}
         });
-        d.querySelectorAll('[data-racial-spell]').forEach(b=>b.onclick=()=>{const c=getState().activeChar;if(!c||resourceKey(c)!==resourceKey(activeChar))return;const grant=racialSpellGrants(c,calcStats(c).lvl).find(g=>g.slug===b.dataset.racialSpell),delta=Number(b.dataset.racialDelta);if(!grant||![1,-1].includes(delta))return;const rows=readResources(c),row=rows.find(r=>r.id===grant.resourceId),used=Math.max(0,Math.min(1,(row?.used||0)+delta));if(used===(row?.used||0))return;const next=row?rows.map(r=>r.id===row.id?{...r,used}:r):[...rows,{id:grant.resourceId,name:'Родословная: '+(SPELL_CATALOG[grant.slug]?.name||grant.slug),max:1,used,rest:'long'}];try{commitManualResources(c,rows,next);renderDrawer();}catch(e){alert('Не удалось изменить ресурс: '+e.message);}});
+        d.querySelectorAll('[data-racial-spell]').forEach(b=>b.onclick=()=>{const c=getState().activeChar;if(!c||resourceKey(c)!==resourceKey(activeChar))return;const grant=freeSpellGrants(c,calcStats(c).lvl).find(g=>g.resourceId===b.dataset.racialSpell),delta=Number(b.dataset.racialDelta);if(!grant||![1,-1].includes(delta))return;const rows=readResources(c),row=rows.find(r=>r.id===grant.resourceId),used=Math.max(0,Math.min(1,(row?.used||0)+delta));if(used===(row?.used||0))return;const next=row?rows.map(r=>r.id===row.id?{...r,used}:r):[...rows,{...freeSpellResourceRow(grant),used}];try{commitManualResources(c,rows,next);}catch(e){alert('Не удалось изменить ресурс: '+e.message);}});
         d.querySelectorAll('.tm-slot-level').forEach(b=>b.onclick=()=>{const raw=prompt('Базовый уровень (0–9), пусто — авто',b.dataset.base);if(raw===null)return;if(raw.trim()==='')spellLevelOverrides.delete(b.dataset.levelSlug);else if(/^[0-9]$/.test(raw.trim()))spellLevelOverrides.set(b.dataset.levelSlug,Number(raw));else return alert('Укажите 0–9.');renderDrawer();});
         d.querySelectorAll('.tm-edit-spell').forEach(b=>b.onclick=()=>{const slug=b.dataset.editSpell,n=Number(b.dataset.editLevel),info=spellInfo(slug),rule=upcastRule(slug),base=spellBase(info,rule,slug),slot={baseLevel:base,castLevel:n};editSpellParts(activeChar,slug,correctedSpell(applyUpcast({...info,spellSlug:slug},rule,slot),activeChar,slug,slot),n,b.parentElement);});
         d.querySelectorAll('.tm-source-roll').forEach(b=>b.onclick=()=>{const f=safeRollFormula(b.dataset.formula);if(f)pushRoll('&{template:default} {{name='+safeRollText(b.dataset.label)+'}} {{Дополнительный бросок=[['+f+']]}}',b.dataset.label);});
