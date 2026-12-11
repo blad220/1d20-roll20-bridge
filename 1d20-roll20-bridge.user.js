@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      29.9
-// @description  v29.9: synchronized shared resource counters without drawer rebuild
+// @version      29.10
+// @description  v29.10: configurable variable resource costs
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -3137,12 +3137,26 @@
             bard:{'бардівське натхнення':'inspiration','натхнення барда':'inspiration'},
             wizard:{'арканне відновлення':'arcane-recovery','магічне відновлення':'arcane-recovery'}
         };
-        const id=table[key]?.[name];return id?{id:'auto:'+id,cost:1}:null;
+        const id=table[key]?.[name];return id?{id:'auto:'+id,cost:1,variable:id==='lay-on-hands'}:null;
     }
     function sharedFeaturePlan(rows,id,delta){
         const row=rows.find(r=>r.id===id);if(!row||!Number.isInteger(delta)||!delta)return null;
         const used=row.used+delta;if(used<0||used>row.max)return null;
         return rows.map(r=>r.id===id?{...r,used}:r);
+    }
+    function sharedPanelCost(panel){
+        const input=panel.querySelector('[data-shared-resource-amount]');
+        const n=Number(input?input.value:panel.dataset.sharedResourceCost);
+        return Number.isInteger(n)&&n>=1&&n<=999?n:0;
+    }
+    function syncSharedResourcePanel(panel,r){
+        const label=panel.querySelector('[data-shared-resource-label]'),spend=panel.querySelector('[data-shared-resource-spend]'),refund=panel.querySelector('[data-shared-resource-refund]');
+        if(!label||!spend||!refund)return false;
+        const cost=sharedPanelCost(panel),left=r.max-r.used;
+        label.textContent=r.name+' · '+left+'/'+r.max+' · цена '+(cost||'—');
+        spend.textContent='−'+(cost||'—');refund.textContent='+'+(cost||'—');
+        spend.disabled=!cost||left<cost;refund.disabled=!cost||r.used<cost;
+        return true;
     }
     function mountSharedFeatureResource(row,c,g,f){
         const links=readSharedFeatureLinks(c),explicit=Object.hasOwn(links,f.id),suggestion=suggestedFeatureResource(g,f),link=explicit?links[f.id]:suggestion;
@@ -3153,13 +3167,18 @@
         if(link){
             const label=el('small',available?available.name+' · '+(available.max-available.used)+'/'+available.max+' · цена '+cost:'Ресурс не настроен · '+link.id);label.style.flex='1';panel.append(label);
             if(available){panel.dataset.sharedResourceId=available.id;panel.dataset.sharedResourceCost=String(cost);label.dataset.sharedResourceLabel='1';const change=delta=>{const current=getState().activeChar;if(!current||resourceKey(current)!==resourceKey(c))return;const before=readResources(current),next=sharedFeaturePlan(before,link.id,delta);if(!next)return alert('Недостаточно ресурса или нечего возвращать.');try{commitManualResources(current,before,next);}catch(e){alert(e.message);}};
-                const minus=button('−'+cost,()=>change(cost)),plus=button('+'+cost,()=>change(-cost));minus.dataset.sharedResourceSpend='1';plus.dataset.sharedResourceRefund='1';minus.disabled=available.max-available.used<cost;plus.disabled=available.used<cost;panel.append(minus,plus);}
+                if(link.variable===true){
+                    const input=el('input');input.type='number';input.min='1';input.max='999';input.step='1';input.value=String(cost);input.style.width='64px';input.dataset.sharedResourceAmount='1';input.setAttribute('aria-label','Количество расходуемых или возвращаемых очков');
+                    input.oninput=()=>{const current=getState().activeChar;if(!current||resourceKey(current)!==resourceKey(c))return;const r=readResources(current).find(x=>x.id===link.id);if(r)syncSharedResourcePanel(panel,r);};panel.append(input);
+                }
+                const minus=button('−'+cost,()=>{const n=sharedPanelCost(panel);if(n)change(n);}),plus=button('+'+cost,()=>{const n=sharedPanelCost(panel);if(n)change(-n);});minus.dataset.sharedResourceSpend='1';plus.dataset.sharedResourceRefund='1';panel.append(minus,plus);syncSharedResourcePanel(panel,available);}
         }
         const editor=el('details');editor.append(el('summary',link?'Связь с ресурсом':'Связать с ресурсом'));
         const select=el('select');select.className='tm-shared-resource-select';select.add(new Option('Без связи',''));for(const p of pool)select.add(new Option(p.name+' · '+(p.max-p.used)+'/'+p.max,p.id));if(link&&!available)select.add(new Option(link.id+' (не настроен)',link.id));select.value=link?.id||'';
         const amount=el('input');amount.type='number';amount.min='1';amount.max='999';amount.step='1';amount.value=String(cost);amount.style.width='64px';
-        editor.append(select,el('small',' Стоимость '),amount,el('div','Расход только по отдельной кнопке, не при броске.'));
-        const save=button('Сохранить',()=>{const n=Number(amount.value);if(!Number.isInteger(n)||n<1||n>999)return alert('Стоимость: целое число 1–999.');const latest=readSharedFeatureLinks(c);latest[f.id]=select.value?{id:select.value,cost:n}:null;try{localStorage.setItem(sharedFeatureResourceKey(c),JSON.stringify(latest));renderDrawer();}catch(e){alert(e.message);}});
+        const variable=el('input');variable.type='checkbox';variable.checked=link?.variable===true;const variableLabel=el('label');variableLabel.append(variable,document.createTextNode(' Переменная стоимость'));
+        editor.append(select,el('small',' Стоимость по умолчанию '),amount,variableLabel,el('div','Расход только по отдельной кнопке, не при броске.'));
+        const save=button('Сохранить',()=>{const n=Number(amount.value);if(!Number.isInteger(n)||n<1||n>999)return alert('Стоимость: целое число 1–999.');const latest=readSharedFeatureLinks(c);latest[f.id]=select.value?{id:select.value,cost:n,variable:variable.checked}:null;try{localStorage.setItem(sharedFeatureResourceKey(c),JSON.stringify(latest));renderDrawer();}catch(e){alert(e.message);}});
         editor.append(save,button('Сбросить к авто',()=>{const latest=readSharedFeatureLinks(c);delete latest[f.id];try{localStorage.setItem(sharedFeatureResourceKey(c),JSON.stringify(latest));renderDrawer();}catch(e){alert(e.message);}}));
         row.append(panel,editor);
     }
@@ -3439,10 +3458,7 @@
         }
         for(const panel of sharedPanels){
             const r=changed.find(x=>x.id===panel.dataset.sharedResourceId);if(!r)continue;
-            const cost=Number(panel.dataset.sharedResourceCost),left=r.max-r.used;
-            panel.querySelector('[data-shared-resource-label]').textContent=r.name+' · '+left+'/'+r.max+' · цена '+cost;
-            panel.querySelector('[data-shared-resource-spend]').disabled=left<cost;
-            panel.querySelector('[data-shared-resource-refund]').disabled=r.used<cost;
+            if(!syncSharedResourcePanel(panel,r))return false;
         }
         for(const select of d.querySelectorAll('.tm-shared-resource-select'))for(const option of select.options){const r=changed.find(x=>x.id===option.value);if(r)option.textContent=r.name+' · '+(r.max-r.used)+'/'+r.max;}
         for(const r of changed){
