@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      29.22
-// @description  v29.22: Empowered Spell advisory and manual die selection
+// @version      29.23
+// @description  v29.23: Seeking Spell advice and verified d20 advantage rerolls
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -1112,7 +1112,7 @@
             const kept=group.filter(d=>!d.dropped),n=m[3]?Math.min(count,Number(m[4])):count,expected=m[3]?.startsWith('d')?count-n:n;
             if(kept.length!==expected)return null;
             const value=kept.reduce((a,d)=>a+d.value,0);sum+=sign*value;
-            parts.push({sign,value,group,sides,kept});
+            parts.push({sign,value,group,sides,kept,mode:m[3]?m[3]+m[4]:''});
         }
         return offset===dice.length&&sum===total?parts:null;
     }
@@ -1226,13 +1226,32 @@
         return !label||/^(?:урон|дополнительный урон|доп\.\s*кости крита|шкода|пошкодження|damage|extra damage)(?:\s|$|[:(])/iu.test(label);
     });
 }
+    function journalRerollRecalculate(parts,changes,total){
+    if(!Array.isArray(parts)||!Array.isArray(changes)||!Number.isFinite(total))return null;
+    const cells=[],groups=[];
+    for(const p of parts){
+        if(!p.group)continue;
+        const start=cells.length,mode=p.mode||'';
+        if(mode&&!(p.sides===20&&p.group.length===2&&['kh1','kl1'].includes(mode)))return null;
+        const original=p.group.map(d=>d.value);
+        if(mode&&p.value!==(mode==='kh1'?Math.max(...original):Math.min(...original)))return null;
+        for(const d of p.group)cells.push({value:d.value,sides:p.sides,sign:p.sign,dropped:!!d.dropped});
+        groups.push({start,count:p.group.length,mode,sign:p.sign,original:p.value});
+    }
+    const seen=new Set();
+    for(const change of changes){const i=change.index,v=change.value;if(!Number.isInteger(i)||!cells[i]||seen.has(i)||!Number.isInteger(v)||v<1||v>cells[i].sides)return null;seen.add(i);cells[i].value=v;}
+    let sum=total;
+    for(const g of groups){
+        const group=cells.slice(g.start,g.start+g.count),values=group.map(d=>d.value);
+        let value=values.reduce((a,b)=>a+b,0);
+        if(g.mode){value=g.mode==='kh1'?Math.max(...values):Math.min(...values);const kept=values.indexOf(value);group.forEach((d,j)=>d.dropped=j!==kept);}
+        sum+=(value-g.original)*g.sign;
+    }
+    return {cells,total:sum};
+}
     function journalRerollPlan(formula,dice,total,changes){
-        if(!/^[+-]?(?:\d*d\d+|\d+)(?:[+-](?:\d*d\d+|\d+))*$/i.test(String(formula).replace(/\s+/g,'')))return null;
         const parts=journalEvaluatedTerms(formula,dice,total);if(!parts)return null;
-        const cells=[];for(const p of parts)if(p.group)for(const d of p.group)cells.push({value:d.value,sides:p.sides,sign:p.sign});
-        const next=cells.map(x=>({...x}));const seen=new Set();let sum=total;
-        for(const change of changes){const i=change.index,v=change.value;if(!Number.isInteger(i)||!next[i]||seen.has(i)||!Number.isInteger(v)||v<1||v>next[i].sides)return null;seen.add(i);sum+=(v-next[i].value)*next[i].sign;next[i].value=v;}
-        return {cells:next,total:sum};
+        return journalRerollRecalculate(parts,changes,total);
     }
     function linkedJournalRerollChanges(plan,prior,indices,formulas,values){
         if(!Array.isArray(indices)||!indices.length||!Array.isArray(formulas)||formulas.length!==indices.length)return null;
@@ -1251,6 +1270,15 @@
         const pool=readResources(c).find(x=>x.id==='auto:sorcery');
         return {limit,remaining:Math.max(0,limit-used),available:pool?Math.max(0,pool.max-pool.used):null,indices:plan.cells.map((cell,index)=>({cell,index})).filter(x=>x.cell.sign===1&&!prior.some(p=>p.index===x.index)).sort((a,b)=>(b.cell.sides+1)/2-b.cell.value-((a.cell.sides+1)/2-a.cell.value)).map(x=>x.index)};
     }
+    function seekingJournalAdvice(c,row,i,plan,prior){
+        const cl=metamagicClass(c);
+        if(!cl||!readMetamagic(c,cl).includes('seeking')||row.phase!=='attack'||!String(row.groupKey||'').startsWith('spell:'))return null;
+        if(!/^(?:атака|попадание|attack)(?:\s|$|[:(])/iu.test(String(row.rollLabels?.[i]||'')))return null;
+        const indices=plan.cells.map((cell,index)=>({cell,index})).filter(x=>x.cell.sides===20&&x.cell.sign===1&&!prior.some(p=>p.index===x.index)).map(x=>x.index);
+        if(!indices.length)return null;
+        const pool=readResources(c).find(x=>x.id==='auto:sorcery');
+        return {indices,cost:metamagicCost('seeking',cl,0),available:pool?Math.max(0,pool.max-pool.used):null,used:prior.length>0};
+    }
     function mountJournalReroll(line,c,k,row,i,formula,host){
         const el=(tag,t)=>{const n=document.createElement(tag);if(t!==undefined)n.textContent=t;return n;};
         const button=el('button','↻ Кости');button.type='button';button.className='tm-rb';line.append(button);
@@ -1258,7 +1286,7 @@
             const fresh=journalRows(k).find(x=>x.id===row.id);if(!fresh)return;
             const raw=GM_getValue('tm_journal_result:'+row.id,{})[i],dice=GM_getValue('tm_journal_dice:'+row.id,{})[i],total=Number(String(raw).replace(',','.'));
             const prior=fresh.rerolls?.[i]||[],plan=journalRerollPlan(formula,dice,total,prior);
-            if(!plan)return alert('Нужны подтверждённые отдельные кости и простая сумма/разность. Преимущество, помеха и сложные формулы пока не поддерживаются.');
+            if(!plan)return alert('Нужны подтверждённые отдельные кости. Поддерживаются простые суммы/разности и 2d20kh1 / 2d20kl1. Другие сложные формулы пока не поддерживаются.');
             if(fresh.overrides?.[i]!==undefined&&(!prior.length||String(fresh.overrides[i])!==String(plan.total)))return alert('Сначала очистите ручную поправку результата.');
             const existing=line.querySelector('.tm-journal-reroll');if(existing){existing.remove();return;}
             const panel=el('div');panel.className='tm-journal-reroll';panel.style.cssText='width:100%;display:flex;flex-wrap:wrap;gap:5px;align-items:center';
@@ -1267,8 +1295,19 @@
             plan.cells.forEach((cell,index)=>{
                 const label=el('label'),check=el('input');check.type='checkbox';check.disabled=prior.some(x=>x.index===index);
                 check.onchange=()=>{if(check.checked)selected.add(index);else selected.delete(index);};
-                label.append(check,document.createTextNode(' d'+cell.sides+': '+dice[index].value+(cell.value!==dice[index].value?' → '+cell.value:'')));panel.append(label);inputs.push(check);
+                label.append(check,document.createTextNode(' d'+cell.sides+': '+dice[index].value+(cell.value!==dice[index].value?' → '+cell.value:'')+(cell.dropped?' (отброшен)':'')));panel.append(label);inputs.push(check);
             });
+            const seeking=seekingJournalAdvice(c,fresh,i,plan,prior);
+            if(seeking){
+                const hint=el('small');hint.style.cssText='width:100%;line-height:1.4';
+                const refresh=()=>{hint.textContent='Ищущее заклинание · только после промаха магической атакой · '+seeking.cost+' очко чародейства'+(seeking.available===null?' · ресурс не найден':' · доступно '+seeking.available)+' · переброс одного d20; новый результат обязателен.'+(seeking.used?' · в этом броске уже есть переброс: проверьте допустимость.':'')+(selected.size>1||[...selected].some(index=>!seeking.indices.includes(index))?' · выбранные кости не соответствуют Seeking Spell.':'')+' Расход вручную; не оплачивайте повторно.';};
+                for(const check of inputs){const old=check.onchange;check.onchange=()=>{old();refresh();};}
+                panel.append(hint,make('Выбрать d20',()=>{
+                    selected.clear();for(const check of inputs)check.checked=false;
+                    const index=[...seeking.indices].sort((a,b)=>plan.cells[a].value-plan.cells[b].value)[0];
+                    if(index!==undefined){selected.add(index);inputs[index].checked=true;}refresh();
+                }));refresh();
+            }
             const advice=empoweredJournalAdvice(c,fresh,i,plan,prior);
             if(advice){
                 const hint=el('small');hint.style.cssText='width:100%;line-height:1.4';
