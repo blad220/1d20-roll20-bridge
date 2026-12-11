@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      29.11
-// @description  v29.11: edition-aware subclass resource pools
+// @version      29.12
+// @description  v29.12: psionic, rune knight, diviner and bladesinging pools
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -2229,7 +2229,7 @@
         if(!opt){alert('Укажите уровень заклинания.');return null;}
         return {label:opt.label,baseLevel:base,castLevel:opt.n};
     }
-    function subclassResourceSpecs(g){
+    function subclassResourceSpecs(g,pb=0){
         if(g.type!=='Подкласс'||!Number.isInteger(g.lvl)||g.lvl<1||g.lvl>20)return [];
         const id=String(g.id),l=g.lvl,has=name=>g.rows.some(f=>f.name===name);
         const spec=(key,name,max,rest,features,variable=false)=>({id:'auto:subclass:'+key,name,max,rest,used:0,features,variable});
@@ -2240,6 +2240,18 @@
         }
         if(/^fighter-(?:phb|xphb)-arcane-archer-xge$/.test(id)&&has('Арканний постріл'))out.push(spec('arcane-archer','Магические выстрелы',2,'short',['Арканний постріл','Варіанти Арканного пострілу']));
         if(/^warlock-(?:phb|xphb)-celestial-(?:xge|xphb)$/.test(id)&&has('Світло зцілення'))out.push(spec('celestial-healing','Исцеляющий свет (d6)',l+1,'long',['Світло зцілення'],true));
+        const psi=/^fighter-(?:phb|xphb)-psi-warrior-(tce|xphb)$/.exec(id),soul=/^rogue-(?:phb|xphb)-soulknife-(tce|xphb)$/.exec(id);
+        if((psi||soul)&&has('Псіонічна сила')){
+            const modern=(psi||soul)[1]==='xphb',die=l>=17?12:l>=11?10:l>=5?8:6;
+            const count=modern?2*(Math.ceil(l/4)+1):2*pb;
+            if(count>0)out.push({...spec(psi?'psi-warrior':'soulknife','Псионические кости · '+(psi?'воин':'плут')+' (d'+die+')',count,'long',psi?['Псіонічна сила','Захисне поле','Псіонічний удар']:['Псіонічна сила','Псіонічно посилений хист'],true),...(modern?{shortRecover:1}:{})});
+        }
+        if(/^fighter-(?:phb|xphb)-rune-knight-tce$/.test(id)&&pb>=2){
+            if(has('Міць велетня'))out.push(spec('giants-might','Мощь великана',pb,'long',['Міць велетня']));
+            if(has('Рунічний щит'))out.push(spec('runic-shield','Рунный щит',pb,'long',['Рунічний щит']));
+        }
+        if(/^wizard-(?:(?:phb|xphb)-divination-phb|xphb-diviner-xphb)$/.test(id)&&has('Передвістя'))out.push(spec('portent','Предвидение (d20)',l>=14?3:2,'long',['Передвістя','Посилене передвістя']));
+        if(/^wizard-(?:phb|xphb)-bladesinging-tce$/.test(id)&&has('Пісня клинка')&&pb>=2)out.push(spec('bladesong','Песнь клинка',pb,'long',['Пісня клинка']));
         return out;
     }
     function automaticResources(c) {
@@ -2262,7 +2274,7 @@
                 case 'warlock': add('pact','Ячейки магии договора ('+Math.min(5,Math.ceil(l/2))+' ур.)',l>=17?4:l>=11?3:l>=2?2:1,'short'); break;
             }
         }
-        for(const g of collectCharacterFeatures(c,parseMulticlass(c)))for(const {features,variable,...row} of subclassResourceSpecs(g))out.push(row);
+        for(const g of collectCharacterFeatures(c,parseMulticlass(c)))for(const {features,variable,...row} of subclassResourceSpecs(g,calcStats(c).pb))out.push(row);
         for(const grant of freeSpellGrants(c,calcStats(c).lvl))out.push(freeSpellResourceRow(grant));
         const luck=luckMaximum(c);if(luck)add('lucky','Lucky',luck,'long');
         ordinarySlots(parseMulticlass(c),rules2024(c)).forEach((max,i)=>{if(max>0)add("slot-"+(i+1),"Ячейки "+(i+1)+" ур.",max,"long");});
@@ -3139,8 +3151,8 @@
     }
     function sharedFeatureResourceKey(c){return 'tm_feature_resource_links_v1:'+resourceKey(c);}
     function readSharedFeatureLinks(c){try{const x=JSON.parse(localStorage.getItem(sharedFeatureResourceKey(c))||'{}');return x&&typeof x==='object'&&!Array.isArray(x)?x:{};}catch(_){return {};}}
-    function suggestedFeatureResource(g,f){
-        const subclass=subclassResourceSpecs(g).find(r=>r.features.includes(f.name));
+    function suggestedFeatureResource(g,f,c){
+        const subclass=subclassResourceSpecs(g,calcStats(c).pb).find(r=>r.features.includes(f.name));
         if(subclass)return {id:subclass.id,cost:1,variable:subclass.variable};
         const key=String(g.id||'').replace(/-(?:x?phb)$/,''),name=featureNormalize(f.name);
         const table={
@@ -3175,7 +3187,7 @@
         return true;
     }
     function mountSharedFeatureResource(row,c,g,f){
-        const links=readSharedFeatureLinks(c),explicit=Object.hasOwn(links,f.id),suggestion=suggestedFeatureResource(g,f),link=explicit?links[f.id]:suggestion;
+        const links=readSharedFeatureLinks(c),explicit=Object.hasOwn(links,f.id),suggestion=suggestedFeatureResource(g,f,c),link=explicit?links[f.id]:suggestion;
         const pool=readResources(c),available=link&&pool.find(r=>r.id===link.id),cost=Number.isInteger(link?.cost)&&link.cost>0&&link.cost<=999?link.cost:1;
         const el=(tag,t)=>{const n=document.createElement(tag);if(t!==undefined)n.textContent=t;return n;};
         const panel=el('div');panel.className='tm-shared-feature-resource';panel.style.cssText='display:flex;gap:4px;align-items:center;flex-wrap:wrap';
