@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      29.28
-// @description  v29.28: Portent preparation and named manual dice adjustments
+// @version      29.29
+// @description  v29.29: journal dice integration fixes and complete reroll audit
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -1259,10 +1259,14 @@
         for(let j=0;j<indices.length;j++){const index=indices[j],cell=plan.cells[index],raw=values[j];if(!Number.isInteger(index)||!cell||seen.has(index)||String(formulas[j]).replace(/\s+/g,'').toLowerCase()!=='1d'+cell.sides||!/^\d+$/.test(String(raw)))return null;const value=Number(raw);if(!Number.isInteger(value)||value<1||value>cell.sides)return null;seen.add(index);changes.push({index,value});}
         return changes;
     }
+    function journalPlainLabel(label){return String(label||'').trim().replace(/^[^\p{L}\p{N}]+/u,'');}
+    function journalResultHistory(row,index,from,to,reason,source){
+    return [...(Array.isArray(row.resultEdits)?row.resultEdits:[]),{index,from:String(from),to:String(to),reason,...(source?{source}:{}),ts:Date.now()}].slice(-100);
+}
     function empoweredJournalAdvice(c,row,i,plan,prior){
         const cl=metamagicClass(c);
         if(!cl||!readMetamagic(c,cl).includes('empowered')||row.phase!=='damage'||!String(row.groupKey||'').startsWith('spell:'))return null;
-        const label=String(row.rollLabels?.[i]||'');
+        const label=journalPlainLabel(row.rollLabels?.[i]);
         if(!/^(?:урон|дополнительный урон|доп\.\s*кости крита|шкода|пошкодження|damage|extra damage)(?:\s|$|[:(])/iu.test(label))return null;
         const cha=Number(calcStats(c).mods.cha);
         if(!Number.isFinite(cha))return null;
@@ -1273,7 +1277,7 @@
     function seekingJournalAdvice(c,row,i,plan,prior){
         const cl=metamagicClass(c);
         if(!cl||!readMetamagic(c,cl).includes('seeking')||row.phase!=='attack'||!String(row.groupKey||'').startsWith('spell:'))return null;
-        if(!/^(?:атака|попадание|attack)(?:\s|$|[:(])/iu.test(String(row.rollLabels?.[i]||'')))return null;
+        if(!/^(?:атака|попадание|attack)(?:\s|$|[:(])/iu.test(journalPlainLabel(row.rollLabels?.[i])))return null;
         const indices=plan.cells.map((cell,index)=>({cell,index})).filter(x=>x.cell.sides===20&&x.cell.sign===1&&!prior.some(p=>p.index===x.index)).map(x=>x.index);
         if(!indices.length)return null;
         const pool=readResources(c).find(x=>x.id==='auto:sorcery');
@@ -1293,7 +1297,7 @@
     function journalFeatAdvice(c,row,i,formula,plan,prior){
         const feats=selectedFeatSlugs(c),race=featureCatalogMatch('races',c,['raceSlug','raceKey','raceName','race','speciesSlug','speciesName','species']);
         const halfling=!!race&&race[1].features.some(f=>['Удача','Щасливчик'].includes(f[1]))&&race[1].en==='Halfling';
-        const label=String(row.rollLabels?.[i]||''),key=String(row.groupKey||'');
+        const label=journalPlainLabel(row.rollLabels?.[i]),key=String(row.groupKey||'');
         const d20=/^(?:1?d20|2d20k[hl]1)(?:[+-]|$)/i.test(String(formula).replace(/\s+/g,''))&&(row.phase==='attack'||(!row.phase&&/^(?:результат|попадание|атака|спасбросок)(?:\s|$|[:(])/iu.test(label)));
         const baseWeapon=row.phase==='damage'&&key.startsWith('weapon:')&&/^Урон · [^\d.]+(?: \d+)?$/iu.test(label);
         const piercing=baseWeapon&&/колющий/i.test(label);
@@ -1347,7 +1351,7 @@
         if(prior.length||journalSingleD20Alternative(formula,plan.cells,1,plan.total)===null){block.append(el('small','Автоматическое сравнение доступно для одного d20 с постоянными модификаторами.'));return;}
         const unchanged=()=>{const x=journalRows(k).find(x=>x.id===row.id);return x&&x.formulas?.[i]===formula&&!x.rerolls?.[i]?.length&&x.overrides?.[i]===undefined;};
         block.append(make('Lucky · дополнительный d20',()=>{
-            const latest=getState().activeChar;if(!latest||journalKey(latest)!==k||!unchanged())return alert('Исходная запись изменилась.');
+            const latest=getState().activeChar;if(!latest||journalKey(latest)!==k||battleState(k).current!==battleOf(row)||!unchanged())return alert('Исходная запись изменилась.');
             if(!ownedFeat(latest,'lucky-phb'))return alert('Талант не найден.');
             const old=journalContext;journalContext={name:'Lucky · дополнительный d20',groupName:row.groupName||row.name,explicitGroup:row.groupId||row.id,round:row.round,phase:'extra',record:true,alternativeSource:{id:row.id,formulaIndex:i,kind:'lucky2014'}};
             try{pushRoll('&{template:default} {{name=Lucky (2014)}} {{Дополнительный d20=[[1d20]]}}','Lucky','check');}finally{journalContext=old;}
@@ -1374,7 +1378,7 @@
         const current=()=>journalRows(k).find(x=>x.id===row.id);
         const unchanged=()=>{const x=current();return x&&!x.rerolls?.[i]?.length&&x.overrides?.[i]===undefined&&x.formulas?.[i]===formula;};
         block.append(make('Бросить второй набор в Roll20',()=>{
-            const latest=getState().activeChar;if(!latest||journalKey(latest)!==k||!unchanged())return alert('Исходная запись изменилась.');
+            const latest=getState().activeChar;if(!latest||journalKey(latest)!==k||battleState(k).current!==battleOf(row)||!unchanged())return alert('Исходная запись изменилась.');
             let cmd='&{template:default} {{name=Savage Attacker — '+safeRollText(row.name)+'}}';
             for(const index of indices)cmd+=' {{Кость '+(index+1)+'=[[1d'+plan.cells[index].sides+']]}}';
             const old=journalContext;journalContext={name:'Savage Attacker · второй набор',groupName:row.groupName||row.name,explicitGroup:row.groupId||row.id,round:row.round,phase:'extra',record:true,alternativeSource:{id:row.id,formulaIndex:i,indices}};
@@ -1383,7 +1387,7 @@
         const comparison=el('div');
         block.append(make('Сравнить наборы',()=>{
             if(!unchanged())return alert('Исходная запись изменилась.');
-            const source=journalRows(k).filter(x=>x.alternativeSource?.id===row.id&&x.alternativeSource.formulaIndex===i&&battleOf(x)===battleOf(row)).at(-1);
+            const source=journalRows(k).filter(x=>x.alternativeSource?.id===row.id&&x.alternativeSource.formulaIndex===i&&!x.alternativeSource.kind&&battleOf(x)===battleOf(row)).at(-1);
             if(!source)return alert('Сначала бросьте второй набор.');
             if(JSON.stringify(source.alternativeSource.indices)!==JSON.stringify(indices))return alert('Набор костей не совпадает.');
             const changes=linkedJournalRerollChanges(plan,[],indices,source.formulas,GM_getValue('tm_journal_result:'+source.id,{})||{});
@@ -1394,7 +1398,7 @@
                     if(!unchanged())return alert('Исходная запись изменилась.');
                     if(!confirm('Применить весь второй набор? '+plan.total+' → '+next.total))return;
                     const rows=journalRows(k);
-                    journalWrite(k,rows.map(x=>x.id===row.id?{...x,rerolls:{...x.rerolls,[i]:changes},overrides:{...x.overrides,[i]:String(next.total)}}:x));mountJournal(host,c);
+                    journalWrite(k,rows.map(x=>x.id===row.id?{...x,rerolls:{...x.rerolls,[i]:changes},overrides:{...x.overrides,[i]:String(next.total)},resultEdits:journalResultHistory(x,i,plan.total,next.total,'Savage Attacker',source.id)}:x));mountJournal(host,c);
                 }));
         }),comparison);
     }
@@ -1483,7 +1487,7 @@
                 panel.append(abilities);for(const refresh of refreshers)refresh();
             }
             panel.append(make('Бросить выбранные в Roll20',()=>{
-                if(!selected.size)return;const latest=getState().activeChar;if(!latest||journalKey(latest)!==k)return;
+                if(!selected.size)return;const latest=getState().activeChar;if(!latest||journalKey(latest)!==k||battleState(k).current!==battleOf(row))return;
                 let cmd='&{template:default} {{name=Переброс — '+safeRollText(row.name)+'}}';for(const index of selected)cmd+=' {{Кость '+(index+1)+'=[[1d'+plan.cells[index].sides+']]}}';
                 const old=journalContext;journalContext={name:'Переброс костей',groupName:row.groupName||row.name,explicitGroup:row.groupId||row.id,round:row.round,phase:'extra',record:true,rerollSource:{id:row.id,formulaIndex:i,indices:[...selected]}};try{pushRoll(cmd,'Переброс костей','check');}finally{journalContext=old;}
             }),make('Применить из Roll20',()=>{
@@ -1496,13 +1500,13 @@
                 if(!changes)return alert('Последний переброс ещё не подтверждён или кости уже изменены.');
                 const next=journalRerollPlan(formula,dice,total,changes);if(!next)return alert('Недопустимый результат.');
                 if(!confirm('Применить подтверждённый переброс? '+plan.total+' → '+next.total))return;
-                journalWrite(k,rows.map(x=>x.id===row.id?{...x,rerolls:{...x.rerolls,[i]:changes},overrides:{...x.overrides,[i]:String(next.total)}}:x));mountJournal(host,c);
+                journalWrite(k,rows.map(x=>x.id===row.id?{...x,rerolls:{...x.rerolls,[i]:changes},overrides:{...x.overrides,[i]:String(next.total)},resultEdits:journalResultHistory(x,i,plan.total,next.total,'Переброс Roll20',source.id)}:x));mountJournal(host,c);
             }),make('Внести результаты',()=>{
                 if(!selected.size)return;const changes=[...prior];for(const index of selected){const v=prompt('Новый результат d'+plan.cells[index].sides+' для кости '+(index+1),'');if(v===null)return;if(!/^\d+$/.test(v.trim()))return alert('Введите число.');changes.push({index,value:Number(v)});}
                 const next=journalRerollPlan(formula,dice,total,changes);if(!next)return alert('Недопустимый результат.');
                 const rows=journalRows(k),latest=rows.find(x=>x.id===row.id);if(!latest||JSON.stringify(latest.rerolls?.[i]||[])!==JSON.stringify(prior)||String(latest.overrides?.[i])!==String(fresh.overrides?.[i]))return alert('Запись изменилась. Откройте заново.');
-                journalWrite(k,rows.map(x=>x.id===row.id?{...x,rerolls:{...x.rerolls,[i]:changes},overrides:{...x.overrides,[i]:String(next.total)}}:x));mountJournal(host,c);
-            }),make('Отменить перебросы',()=>{const rows=journalRows(k),latest=rows.find(x=>x.id===row.id);if(!latest||!latest.rerolls?.[i]?.length||!confirm('Вернуть исходный результат Roll20?'))return;const rerolls={...latest.rerolls},overrides={...latest.overrides};delete rerolls[i];delete overrides[i];journalWrite(k,rows.map(x=>x.id===row.id?{...x,rerolls,overrides}:x));mountJournal(host,c);}),el('small','Примените подтверждённый результат Roll20 или внесите его вручную. Ресурсы и допустимость контролирует игрок.'));
+                journalWrite(k,rows.map(x=>x.id===row.id?{...x,rerolls:{...x.rerolls,[i]:changes},overrides:{...x.overrides,[i]:String(next.total)},resultEdits:journalResultHistory(x,i,plan.total,next.total,'Ручной переброс',null)}:x));mountJournal(host,c);
+            }),make('Отменить перебросы',()=>{const rows=journalRows(k),latest=rows.find(x=>x.id===row.id);if(!latest||!latest.rerolls?.[i]?.length||!confirm('Вернуть исходный результат Roll20?'))return;const rerolls={...latest.rerolls},overrides={...latest.overrides};delete rerolls[i];delete overrides[i];journalWrite(k,rows.map(x=>x.id===row.id?{...x,rerolls,overrides,resultEdits:journalResultHistory(x,i,x.overrides?.[i]??total,total,'Отмена перебросов')}:x));mountJournal(host,c);}),el('small','Примените подтверждённый результат Roll20 или внесите его вручную. Ресурсы и допустимость контролирует игрок.'));
             line.append(panel);
         };
         if(row.rerolls?.[i]?.length){const note=el('small','Переброс: '+row.rerolls[i].map(x=>'кость '+(x.index+1)+' → '+x.value).join(' · '));line.append(note);}
@@ -6261,7 +6265,7 @@
             sendRoll(b.dataset.t, b.dataset.f, b.dataset.ex || '');
         };
         d.querySelectorAll('.tm-rb:not(.tm-del):not(.tm-item-ref-button)').forEach(b=>{
-            if(b.closest('#tm-resources, #tm-effects, #tm-health, #tm-rest, #tm-conditions, #tm-turn, #tm-equipment, #tm-defense, #tm-checks, #tm-features, #tm-feats, .tm-spell-metamagic'))return;
+            if(b.closest('#tm-resources, #tm-effects, #tm-health, #tm-rest, #tm-conditions, #tm-turn, #tm-equipment, #tm-defense, #tm-checks, #tm-features, #tm-feats, #tm-combat-journal, #tm-tracked-effects, #tm-battle-archive, .tm-spell-metamagic'))return;
             const action=()=>executeRoll({dataset:{...b.dataset}});
             sharedRollActions.set(b,action);b.onclick=action;
         });
