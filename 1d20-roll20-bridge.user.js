@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      29.5
-// @description  v29.5: edition-aware resources and partial rest recovery
+// @version      29.6
+// @description  v29.6: racial spell grants and manual free-cast counters
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -1510,6 +1510,18 @@
         return {max,estimated};
     }
     // Read only the native summary, never the bridge's own generated text.
+    // Only explicit, supported racial grants; selected class spells do not imply free casts.
+    function racialSpellGrants(c,lvl){
+        if(c?.raceSlug!=='elf-xphb')return [];
+        const table={'high-elf':['detect-magic-xphb','misty-step-xphb'],'wood-elf':['longstrider-xphb','pass-without-trace-xphb'],drow:['faerie-fire-xphb','darkness-xphb']};
+        const pair=table[c.raceLineage];if(!pair)return [];
+        return pair.flatMap((slug,i)=>lvl>=3+i*2?[{slug,level:i+1,ability:validStat(c.raceSpellAb)?c.raceSpellAb:null,resourceId:'auto:race-spell:'+slug}]:[]);
+    }
+    function racialSpellResourceMarkup(c,slug,lvl){
+        const grant=racialSpellGrants(c,lvl).find(x=>x.slug===slug);if(!grant)return '';
+        const row=readResources(c).find(r=>r.id===grant.resourceId),left=row?row.max-row.used:1,max=row?.max||1;
+        return '<div class="tm-racial-spell-resource" style="display:flex;align-items:center;gap:4px;flex-wrap:wrap"><small style="flex:1">Родословная · бесплатно '+left+'/'+max+' · ДО</small><button type="button" class="tm-rb" data-racial-spell="'+esc(slug)+'" data-racial-delta="1" '+(!left?'disabled':'')+' title="Отметить бесплатное применение; бросок не отправляется">−</button><button type="button" class="tm-rb" data-racial-spell="'+esc(slug)+'" data-racial-delta="-1" '+(left===max?'disabled':'')+' title="Вернуть применение">+</button></div>';
+    }
     function collectCharacterSpells(activeChar,classes=parseMulticlass(activeChar),lvl=calcStats(activeChar).lvl){
         // Собираем заклинания из всех возможных полей основного объекта и массива multiclass
         const mcSpells = asArray(activeChar.multiclass).flatMap(mc => {
@@ -1521,10 +1533,7 @@
         const appendGrant=(slug,ability,sourceClass)=>{
             if(Object.hasOwn(SPELL_CATALOG,slug))grantedSpells.push({slug,ability,sourceClass});
         };
-        if(activeChar.raceSlug==='elf-xphb'&&activeChar.raceLineage==='high-elf'){
-            if(lvl>=3)appendGrant('detect-magic-xphb',activeChar.raceSpellAb);
-            if(lvl>=5)appendGrant('misty-step-xphb',activeChar.raceSpellAb);
-        }
+        for(const grant of racialSpellGrants(activeChar,lvl))appendGrant(grant.slug,grant.ability);
         for(const grant of asArray(activeChar.featGrantsSnap)){
             const source=classes.find(cl=>grant.id==='sub:'+cl.slug||grant.id==='sub:'+cl.key+'-xphb'||grant.id==='sub:'+cl.key+'-phb');
             if(!grant.sub||!source)continue;
@@ -2221,6 +2230,7 @@
                 case 'warlock': add('pact','Ячейки магии договора ('+Math.min(5,Math.ceil(l/2))+' ур.)',l>=17?4:l>=11?3:l>=2?2:1,'short'); break;
             }
         }
+        for(const grant of racialSpellGrants(c,calcStats(c).lvl))out.push({id:grant.resourceId,name:'Родословная: '+(SPELL_CATALOG[grant.slug]?.name||grant.slug),max:1,used:0,rest:'long'});
         const luck=luckMaximum(c);if(luck)add('lucky','Lucky',luck,'long');
         ordinarySlots(parseMulticlass(c),rules2024(c)).forEach((max,i)=>{if(max>0)add("slot-"+(i+1),"Ячейки "+(i+1)+" ур.",max,"long");});
         return [...new Map(out.map(r=>[r.id,r])).values()];
@@ -3355,6 +3365,7 @@
         const structure=rows=>JSON.stringify(rows.map(({used,...r})=>r));
         if(structure(before)!==structure(after)||before.some((r,i)=>r.id==='auto:action-surge'&&r.used!==after[i].used))return false;
         const changed=after.filter((r,i)=>r.used!==before[i].used);
+        if(changed.some(r=>r.id.startsWith('auto:race-spell:')))return false;
         if(!changed.length)return true;
         const host=d.querySelector('#tm-resources'),center=d.querySelector('.tm-combat-center');
         if(!host||!center)return false;
@@ -5310,7 +5321,7 @@
             '<div class="tm-spell-meta">'+meta.map(([k,v])=>'<div><small>'+esc(k)+'</small><div>'+(k==='Компоненты'?spellComponentHint(info.components,info.material):k==='При успехе'?spellHint('½ урона',v):esc(v))+'</div></div>').join('')+'</div>'+
             '<button type="button" class="tm-slot-level" data-level-slug="'+esc(slug)+'" data-base="'+(base===null?'':base)+'">'+(base===null?'Указать базовый уровень':'Уточнить базовый уровень')+'</button>'+
             '<div class="tm-spell-tabs">'+options.map(o=>'<button type="button" class="tm-slot-tab" data-key="'+esc(key)+'" data-slot-choice="'+esc(o.id)+'" aria-pressed="'+(selected?.id===o.id)+'">'+esc(o.label)+'</button>').join('')+'</div>'+
-            resultMarkup+
+            racialSpellResourceMarkup(activeChar,slug,lvl)+resultMarkup+
             (notices?'<div class="tm-spell-notices">'+notices+'</div>':'')+
             descriptionMarkup+
             (info.candidates?.length?'<details class="tm-spell-source-rolls"><summary>Формулы из источника · '+info.candidates.length+'</summary>'+info.candidates.map(p=>'<div style="padding:6px;border-bottom:1px solid #64748b55"><button type="button" class="tm-source-roll" data-formula="'+esc(p.formula)+'" data-label="'+esc(nm)+'">🎲 '+esc(p.formula)+'</button><small style="display:block">'+esc(p.context)+'</small></div>').join('')+(info.higherRolls?.length?'<small>Усиление из источника: '+esc(info.higherRolls.join(' / '))+'</small>':'')+'</details>':'')+
@@ -5448,6 +5459,7 @@
             const next=changeSlotUsage(rows,b.dataset.slotId,delta);
             try{commitManualResources(activeChar,rows,next);}catch(e){alert('Не удалось изменить ячейку: '+e.message);}
         });
+        d.querySelectorAll('[data-racial-spell]').forEach(b=>b.onclick=()=>{const c=getState().activeChar;if(!c||resourceKey(c)!==resourceKey(activeChar))return;const grant=racialSpellGrants(c,calcStats(c).lvl).find(g=>g.slug===b.dataset.racialSpell),delta=Number(b.dataset.racialDelta);if(!grant||![1,-1].includes(delta))return;const rows=readResources(c),row=rows.find(r=>r.id===grant.resourceId),used=Math.max(0,Math.min(1,(row?.used||0)+delta));if(used===(row?.used||0))return;const next=row?rows.map(r=>r.id===row.id?{...r,used}:r):[...rows,{id:grant.resourceId,name:'Родословная: '+(SPELL_CATALOG[grant.slug]?.name||grant.slug),max:1,used,rest:'long'}];try{commitManualResources(c,rows,next);renderDrawer();}catch(e){alert('Не удалось изменить ресурс: '+e.message);}});
         d.querySelectorAll('.tm-slot-level').forEach(b=>b.onclick=()=>{const raw=prompt('Базовый уровень (0–9), пусто — авто',b.dataset.base);if(raw===null)return;if(raw.trim()==='')spellLevelOverrides.delete(b.dataset.levelSlug);else if(/^[0-9]$/.test(raw.trim()))spellLevelOverrides.set(b.dataset.levelSlug,Number(raw));else return alert('Укажите 0–9.');renderDrawer();});
         d.querySelectorAll('.tm-edit-spell').forEach(b=>b.onclick=()=>{const slug=b.dataset.editSpell,n=Number(b.dataset.editLevel),info=spellInfo(slug),rule=upcastRule(slug),base=spellBase(info,rule,slug),slot={baseLevel:base,castLevel:n};editSpellParts(activeChar,slug,correctedSpell(applyUpcast({...info,spellSlug:slug},rule,slot),activeChar,slug,slot),n,b.parentElement);});
         d.querySelectorAll('.tm-source-roll').forEach(b=>b.onclick=()=>{const f=safeRollFormula(b.dataset.formula);if(f)pushRoll('&{template:default} {{name='+safeRollText(b.dataset.label)+'}} {{Дополнительный бросок=[['+f+']]}}',b.dataset.label);});
