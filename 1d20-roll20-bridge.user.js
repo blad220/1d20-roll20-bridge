@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      29.27
-// @description  v29.27: Lucky 2014 alternate d20 and manual result audit
+// @version      29.28
+// @description  v29.28: Portent preparation and named manual dice adjustments
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -1398,6 +1398,37 @@
                 }));
         }),comparison);
     }
+    function journalNamedAdjustment(total,delta,reason){
+    if(!Number.isFinite(total)||!Number.isInteger(delta)||Math.abs(delta)>9999||typeof reason!=='string'||!reason.trim()||reason.trim().length>160)return null;
+    return {total:total+delta,reason:reason.trim()};
+}
+    function mountJournalNamedAdjustment(panel,c,k,row,i,formula,host,make,el){
+        const block=el('details');block.style.cssText='width:100%;border:1px solid #8885;border-radius:6px;padding:5px';
+        block.append(el('summary','Предмет / способность · ручная поправка'));
+        const reason=el('input');reason.type='text';reason.maxLength=160;reason.placeholder='Название предмета или способности';
+        const delta=el('input');delta.type='number';delta.step='1';delta.min='-9999';delta.max='9999';delta.placeholder='Поправка, например +3';
+        const preview=el('small');const snapshot=String(row.overrides?.[i]??GM_getValue('tm_journal_result:'+row.id,{})?.[i]??'');
+        const base=snapshot.trim()?Number(snapshot.replace(',','.')):NaN;
+        const calculate=()=>delta.value.trim()?journalNamedAdjustment(base,Number(delta.value),reason.value):null;
+        const refresh=()=>{const next=calculate();preview.textContent=next?base+' → '+next.total:'Введите название и целочисленную поправку.';};reason.oninput=delta.oninput=refresh;
+        block.append(reason,delta,preview,make('Применить поправку',()=>{
+            const latest=getState().activeChar;if(!latest||journalKey(latest)!==k)return;
+            const rows=journalRows(k),fresh=rows.find(x=>x.id===row.id),next=calculate();
+            if(!fresh||fresh.formulas?.[i]!==formula||String(fresh.overrides?.[i]??GM_getValue('tm_journal_result:'+row.id,{})?.[i]??'')!==snapshot||JSON.stringify(fresh.rerolls?.[i]||[])!==JSON.stringify(row.rerolls?.[i]||[]))return alert('Запись изменилась. Откройте заново.');
+            if(!next)return alert('Некорректная поправка.');
+            if(!confirm(next.reason+': '+base+' → '+next.total+'; ресурс учитывается вручную.'))return;
+            journalWrite(k,rows.map(x=>x.id===row.id?{...x,overrides:{...x.overrides,[i]:String(next.total)},resultEdits:[...(Array.isArray(x.resultEdits)?x.resultEdits:[]),{index:i,from:snapshot,to:String(next.total),reason:next.reason,ts:Date.now()}].slice(-100)}:x));mountJournal(host,c);
+        }),el('small','Для ситуационных бонусов и штрафов. Не изменяет HP, исходные кости или заряды предмета.'));refresh();panel.append(block);
+    }
+    function mountJournalPortentReference(panel,c,el){
+        const resource=readResources(c).find(r=>r.id===PORTENT_ID);if(!resource)return;
+        const block=el('details');block.style.cssText='width:100%;border:1px solid #8885;border-radius:6px;padding:5px';
+        block.append(el('summary','Portent · сохранённые d20'));
+        const cells=portentCells(reconcilePortent(resource));
+        cells.forEach((cell,i)=>block.append(el('div','Кость '+(i+1)+': '+(cell.value??'—')+(cell.spent?' · использована':' · доступна'))));
+        block.append(el('small','Предзнаменование выбирается до броска. Для подготовки и отметки расхода используйте существующий ресурс Portent. Не заменяйте уже совершённый бросок автоматически.'));
+        panel.append(block);
+    }
     function mountJournalReroll(line,c,k,row,i,formula,host){
         const el=(tag,t)=>{const n=document.createElement(tag);if(t!==undefined)n.textContent=t;return n;};
         const button=el('button','↻ Кости');button.type='button';button.className='tm-rb';line.append(button);
@@ -1405,12 +1436,15 @@
             const fresh=journalRows(k).find(x=>x.id===row.id);if(!fresh)return;
             const raw=GM_getValue('tm_journal_result:'+row.id,{})[i],dice=GM_getValue('tm_journal_dice:'+row.id,{})[i],total=Number(String(raw).replace(',','.'));
             const prior=fresh.rerolls?.[i]||[],plan=journalRerollPlan(formula,dice,total,prior);
-            if(!plan)return alert('Нужны подтверждённые отдельные кости. Поддерживаются простые суммы/разности и 2d20kh1 / 2d20kl1. Другие сложные формулы пока не поддерживаются.');
-            if(fresh.overrides?.[i]!==undefined&&(!prior.length||String(fresh.overrides[i])!==String(plan.total)))return alert('Сначала очистите ручную поправку результата.');
+            const editable=!!plan&&!(fresh.overrides?.[i]!==undefined&&(!prior.length||String(fresh.overrides[i])!==String(plan.total)));
+
             const existing=line.querySelector('.tm-journal-reroll');if(existing){existing.remove();return;}
             const panel=el('div');panel.className='tm-journal-reroll';panel.style.cssText='width:100%;display:flex;flex-wrap:wrap;gap:5px;align-items:center';
             const selected=new Set(),inputs=[];
             const make=(t,fn)=>{const b=el('button',t);b.type='button';b.className='tm-rb';b.onclick=fn;return b;};
+            mountJournalNamedAdjustment(panel,c,k,fresh,i,formula,host,make,el);
+            if(/^(?:1?d20|2d20k[hl]1)(?:[+-]|$)/i.test(String(formula).replace(/\s+/g,'')))mountJournalPortentReference(panel,c,el);
+            if(!editable){panel.append(el('small',plan?'Для перебросов сначала очистите ручную поправку результата.':'Переброс отдельных костей недоступен: требуется подтверждённая разбивка и поддерживаемая формула.'));line.append(panel);return;}
             plan.cells.forEach((cell,index)=>{
                 const label=el('label'),check=el('input');check.type='checkbox';check.disabled=prior.some(x=>x.index===index);
                 check.onchange=()=>{if(check.checked)selected.add(index);else selected.delete(index);};
