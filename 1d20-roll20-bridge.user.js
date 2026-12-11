@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      29.17
-// @description  v29.17: spell card metamagic previews
+// @version      29.18
+// @description  v29.18: explicit metamagic roll overlay and journal context
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -2281,6 +2281,31 @@
         if(id==='subtle'){const v=str(info.components),parts=v.split(/[,;/\s]+/).filter(Boolean);if(parts.length&&parts.every(x=>/^[VSMВСМ]$/i.test(x))){const remaining=parts.filter(x=>/^[MМ]$/i.test(x));const q=change(v,remaining.join(', ')||'Без В и С');if(edition==='2024'&&remaining.length)q.text+='; М можно исключить, если без стоимости и не расходуется.';return q;}}
         return p;
     }
+    function metamagicRollOverlay(info,id,edition,target){
+        const p=metamagicPreview(info,id,edition,target);
+        if(p.status!=='preview')return {info,preview:p,changed:false};
+        const next={...info};
+        if(id==='quickened')next.castTime='1 бонусное действие';
+        else if(id==='distant')next.range=p.text.split(' → ')[1];
+        else if(id==='extended')next.duration=p.text.split(' → ')[1].split('; преимущество')[0];
+        else if(id==='transmuted'){
+            const source=metaTypes.filter(t=>t[1].test(String(info.damageType||'')));
+            if(source.length!==1||info.manualParts)return {info,preview:{status:'manual',text:'Ручные или неоднозначные типы урона: изменение только вручную.'},changed:false};
+            const parts=Array.isArray(info.diceParts)?info.diceParts:[];
+            if(parts.some(x=>x.kind!=='heal'&&x.type&&!source[0][1].test(x.type)))return {info,preview:{status:'manual',text:'Несколько типов урона: изменение только вручную.'},changed:false};
+            next.damageType=target;
+            if(parts.length)next.diceParts=parts.map(x=>x.kind==='heal'?x:{...x,type:target});
+        }else if(id==='subtle')next.components=p.text.split(' → ')[1].split('; М можно')[0];
+        else return {info,preview:p,changed:false};
+        return {info:next,preview:p,changed:true};
+    }
+    function selectedSpellMetamagic(c,slug,ability,level,info){
+        const cl=metamagicClass(c),state=spellMetaChoices.get(JSON.stringify([resourceKey(c),slug,ability,level]));
+        if(!cl||!state?.apply||!readMetamagic(c,cl).includes(state.id))return null;
+        const overlay=metamagicRollOverlay(info,state.id,cl.edition,state.damage);
+        if(!overlay.changed)return null;
+        return {...overlay,id:state.id,name:METAMAGIC_OPTIONS.find(o=>o[0]===state.id)[1],damage:state.damage};
+    }
     function mountSpellMetamagic(d,c,cache){
         const cl=metamagicClass(c);if(!metamagicLimit(cl))return;
         const known=readMetamagic(c,cl);if(!known.length)return;
@@ -2291,15 +2316,16 @@
             const panel=el('details');panel.className='tm-spell-metamagic';panel.append(el('summary','Метамагия'));
             const select=el('select');select.add(new Option('Без метамагии',''));for(const id of known)select.add(new Option(METAMAGIC_OPTIONS.find(o=>o[0]===id)[1],id));select.value=known.includes(state.id)?state.id:'';
             const damage=el('select');for(const t of metaTypes)damage.add(new Option(t[0],t[0]));if(state.damage)damage.value=state.damage;
-            const preview=el('div');preview.style.cssText='font-size:12px;white-space:pre-wrap';
+            const preview=el('div');preview.style.cssText='font-size:12px;white-space:pre-wrap';const apply=el('input');apply.type='checkbox';apply.checked=state.apply===true;const applyLabel=el('label');applyLabel.append(apply,document.createTextNode(' Использовать в бросках'));
+
             const spend=el('button','Потратить очки'),share=el('button','В чат');for(const b of [spend,share]){b.type='button';b.className='tm-rb';}
             const current=()=>{const x=getState().activeChar;return x&&resourceKey(x)===resourceKey(c)?x:null;};
             const compute=()=>metamagicPreview(info,select.value,cl.edition,damage.value),cost=()=>level===null&&select.value==='twinned'&&cl.edition==='2014'?null:metamagicCost(select.value,cl,level);
-            const draw=()=>{spellMetaChoices.set(key,{id:select.value,damage:damage.value});damage.hidden=select.value!=='transmuted';const p=compute(),n=cost(),x=current(),pool=x&&readResources(x).find(r=>r.id==='auto:sorcery');preview.textContent=select.value?('Стоимость: '+(n??'—')+' · Остаток: '+(pool?pool.max-pool.used:'—')+'\n'+p.text+'\nПредпросмотр: исходный бросок не изменён.'):'';spend.disabled=!n||!pool||pool.max-pool.used<n||p.status==='incompatible';share.disabled=!select.value||p.status==='incompatible';};
-            select.onchange=draw;damage.onchange=draw;
+            const draw=()=>{const overlay=metamagicRollOverlay(info,select.value,cl.edition,damage.value);apply.disabled=!overlay.changed;if(apply.disabled)apply.checked=false;spellMetaChoices.set(key,{id:select.value,damage:damage.value,apply:apply.checked});damage.hidden=select.value!=='transmuted';const p=compute(),n=cost(),x=current(),pool=x&&readResources(x).find(r=>r.id==='auto:sorcery');preview.textContent=select.value?('Стоимость: '+(n??'—')+' · Остаток: '+(pool?pool.max-pool.used:'—')+'\n'+p.text+'\n'+(apply.checked?'Модификатор включён для бросков; расход отдельно.':'Предпросмотр: исходный бросок не изменён.')+''):'';spend.disabled=!n||!pool||pool.max-pool.used<n||p.status==='incompatible';share.disabled=!select.value||p.status==='incompatible';};
+            select.onchange=()=>{apply.checked=false;draw();};damage.onchange=()=>{apply.checked=false;draw();};apply.onchange=draw;
             spend.onclick=()=>{const x=current(),n=cost();if(!x||!n||compute().status==='incompatible')return;const now=metamagicClass(x);if(!now||now.edition!==cl.edition||!readMetamagic(x,now).includes(select.value))return;const before=readResources(x),next=sharedFeaturePlan(before,'auto:sorcery',n);if(next&&confirm('Потратить '+n+' очков чародейства?'))try{commitManualResources(x,before,next);}catch(e){alert(e.message);}};
             share.onclick=()=>{const p=compute(),o=METAMAGIC_OPTIONS.find(x=>x[0]===select.value);if(!current()||!o||p.status==='incompatible')return;pushRoll('&{template:default} {{name='+safeRollText(info.name||slug)+' — '+safeRollText(o[1])+'}} {{Метамагия='+safeRollText(p.text)+'}}',o[1],'info');};
-            panel.append(select,damage,preview,spend,share);host.append(panel);draw();
+            panel.append(select,damage,preview,applyLabel,spend,share);host.append(panel);draw();
         }
     }
     function mountMetamagic(host,c){
@@ -5851,9 +5877,11 @@
                 const ability=validStat(b.dataset.ability)?b.dataset.ability:scStat;
                 const {preview,projectile,attack:atk,dc}=characterSpellData(activeChar,slug,info,rule,slot,ability,{mods,pb,lvl});
                 info=preview;
+                const meta=selectedSpellMetamagic(activeChar,slug,ability,slot.castLevel,info);if(meta)info=meta.info;
                 const name=chatSpellText(activeChar.charName||'Герой',80)+': '+chatSpellText(nm,100);
                 let cmd='&{template:default} {{name='+name+(mode==='attack'?' — попадание':mode==='damage'?' — урон / лечение':' — применение')+'}}';
                 cmd+=spellChatField('Уровень',slot.label);
+                if(meta)cmd+=spellChatField('Метамагия',meta.name+' · '+meta.preview.text)+spellChatField('Применение',info.castTime)+spellChatField('Дистанция',info.range);
                 if(mode==='attack'){
                     const r=spellAttackFormula(activeChar,atk,document.getElementById('tm-roll-mode')?.value||rollMode);
                     const count=projectile?.attack?projectile.count:1;
@@ -5871,7 +5899,7 @@
                 if(upcastStatus(activeChar,info,rule,slug,slot.baseLevel,slot.castLevel)==='unknown')cmd+=spellChatField('Усиление','Проверьте описание: автоматический расчёт не подтверждён.');
                 cmd=spellChatDescription(cmd,info,dc,slug,slot);
                 const oldContext=journalContext;
-                journalContext={name:nm+' · '+({attack:'попадание',damage:'урон / лечение',apply:'применение'}[mode]||mode),groupName:nm,groupKey:'spell:'+slug+':'+slot.label,phase:mode,record:true,duration:journalDuration(info.duration),activation:info.castTime||info.time||'',concentration:!!info.conc||/концентр/i.test(info.duration||''),durationText:info.duration||''};
+                journalContext={name:nm+' · '+({attack:'попадание',damage:'урон / лечение',apply:'применение'}[mode]||mode),groupName:nm,groupKey:'spell:'+slug+':'+slot.label+(meta?':meta:'+meta.id+':'+meta.damage:''),phase:mode,modifiers:meta?[meta.name+' · '+meta.preview.text]:[],record:true,duration:journalDuration(info.duration),activation:info.castTime||info.time||'',concentration:!!(info.conc||info.concentration)||/концентр/i.test(info.duration||''),durationText:info.duration||''};
                 try{return pushRoll(cmd,nm+' · '+slot.label,'spell');}finally{journalContext=oldContext;}
             }
             if (b.dataset.ct) {  let f = safeRollFormula(b.dataset.ce); if(f&&String(b.dataset.ct).startsWith('Спасбросок от смерти')) return sendRoll('Спасбросок: от смерти','',' {{Сл=10}}'); if (!f) return alert('Некорректная формула броска.'); const criticalDice = b.dataset.critDice === '1' && !!document.getElementById('tm-critical')?.checked; if (criticalDice) f = doubleDamageDice(f); const label = safeRollText(b.dataset.ct) + (criticalDice ? ' (крит.)' : ''); return pushRoll('&{template:default} {{name=' + safeRollText(activeChar.charName||'Герой') + ': ' + label + '}} {{Результат=[[' + f + ']]}}', label + ' (' + f + ')'); }
@@ -5936,7 +5964,7 @@
             sendRoll(b.dataset.t, b.dataset.f, b.dataset.ex || '');
         };
         d.querySelectorAll('.tm-rb:not(.tm-del):not(.tm-item-ref-button)').forEach(b=>{
-            if(b.closest('#tm-resources, #tm-effects, #tm-health, #tm-rest, #tm-conditions, #tm-turn, #tm-equipment, #tm-defense, #tm-checks, #tm-features, #tm-feats'))return;
+            if(b.closest('#tm-resources, #tm-effects, #tm-health, #tm-rest, #tm-conditions, #tm-turn, #tm-equipment, #tm-defense, #tm-checks, #tm-features, #tm-feats, .tm-spell-metamagic'))return;
             const action=()=>executeRoll({dataset:{...b.dataset}});
             sharedRollActions.set(b,action);b.onclick=action;
         });
