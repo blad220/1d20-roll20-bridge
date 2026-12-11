@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      29.24
-// @description  v29.24: feat and halfling dice advice, edition-aware Lucky
+// @version      29.25
+// @description  v29.25: unified journal dice ability registry and selection preview
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -1299,6 +1299,39 @@
         const piercing=baseWeapon&&/колющий/i.test(label);
         return journalFeatAdviceCore(feats,halfling,d20?'d20':row.phase==='damage'?'damage':'',plan.cells,prior,baseWeapon,piercing);
     }
+
+    const JOURNAL_DICE_ABILITIES=Object.freeze({
+        halfling:{name:'Удача полурослика',mode:'replace',text:'Натуральная 1 на d20: перебросьте подходящую кость и используйте новый результат.'},
+        lucky2014:{name:'Lucky (2014)',mode:'alternative',resource:'auto:lucky',text:'Дополнительный d20 за очко удачи; выбор результата по правилам 2014. Используйте отдельный бросок и ручную поправку.'},
+        lucky2024:{name:'Lucky (2024)',mode:'roll-mode',resource:'auto:lucky',text:'Очко удачи даёт преимущество вашему D20 Test или помеху атаке против вас. Выберите режим до разрешения результата.'},
+        piercer:{name:'Piercer',mode:'replace',text:'Один кубик колющего урона атаки, раз за ход; новый результат обязателен. Проверьте тип дополнительных костей и предыдущие применения.'},
+        savage:{name:'Savage Attacker',mode:'alternative',text:'Раз за ход: бросьте кости урона оружия второй раз и выберите один набор. Не заменяйте отдельные кости.'},
+        seeking:{name:'Ищущее заклинание',mode:'replace',resource:'auto:sorcery',text:'После промаха магической атакой: переброс одного d20; новый результат обязателен.'},
+        empowered:{name:'Усиленное заклинание',mode:'replace',resource:'auto:sorcery',positiveOnly:true,text:'Переброс костей урона по модификатору Харизмы (минимум 1); новые результаты обязательны.'}
+    });
+    function collectJournalDiceAdvice(c,row,i,formula,plan,prior){
+        const candidates=journalFeatAdvice(c,row,i,formula,plan,prior);
+        const seeking=seekingJournalAdvice(c,row,i,plan,prior);
+        if(seeking)candidates.push({...seeking,id:'seeking',limit:1});
+        const empowered=empoweredJournalAdvice(c,row,i,plan,prior);
+        if(empowered)candidates.push({...empowered,id:'empowered',limit:empowered.remaining,max:empowered.limit,cost:1});
+        const resources=readResources(c);
+        return candidates.flatMap(data=>{
+            const rule=JOURNAL_DICE_ABILITIES[data.id];if(!rule)return [];
+            const pool=rule.resource?resources.find(r=>r.id===rule.resource):null;
+            return [{...rule,...data,pool:pool?{available:pool.max-pool.used,max:pool.max}:null}];
+        });
+    }
+    function journalAdviceSelection(advice,cells){
+    if(advice.mode!=='replace')return [];
+    const gain=i=>(cells[i].sides+1)/2-cells[i].value;
+    return [...new Set(advice.indices)].filter(i=>Number.isInteger(i)&&cells[i]&&(!advice.positiveOnly||gain(i)>0)).sort((a,b)=>gain(b)-gain(a)||a-b).slice(0,Math.max(0,advice.limit));
+}
+    function journalAdviceWarning(advice,selected){
+    if(advice.mode!=='replace')return false;
+    return selected.size>advice.limit||[...selected].some(i=>!advice.indices.includes(i));
+}
+
     function mountJournalReroll(line,c,k,row,i,formula,host){
         const el=(tag,t)=>{const n=document.createElement(tag);if(t!==undefined)n.textContent=t;return n;};
         const button=el('button','↻ Кости');button.type='button';button.className='tm-rb';line.append(button);
@@ -1317,42 +1350,36 @@
                 check.onchange=()=>{if(check.checked)selected.add(index);else selected.delete(index);};
                 label.append(check,document.createTextNode(' d'+cell.sides+': '+dice[index].value+(cell.value!==dice[index].value?' → '+cell.value:'')+(cell.dropped?' (отброшен)':'')));panel.append(label);inputs.push(check);
             });
-            for(const advice of journalFeatAdvice(c,fresh,i,formula,plan,prior)){
-                const hint=el('small');hint.style.cssText='width:100%;line-height:1.4';
-                const pool=readResources(c).find(r=>r.id==='auto:lucky');
-                const names={halfling:'Удача полурослика',lucky2014:'Lucky (2014)',lucky2024:'Lucky (2024)',piercer:'Piercer',savage:'Savage Attacker'};
-                const descriptions={halfling:'Натуральная 1 на d20: перебросьте одну подходящую кость и используйте новый результат.',lucky2014:'Дополнительный d20 за очко удачи; выбор результата по правилам 2014. Обычная замена кости не моделирует Lucky полностью. Используйте отдельный бросок и ручную поправку.',lucky2024:'Очко удачи даёт преимущество вашему D20 Test или помеху атаке против вас. Это не обычный переброс: выберите режим броска до разрешения результата.',piercer:'Один кубик колющего урона атаки, раз за ход; новый результат обязателен. Проверьте принадлежность кости колющему урону, дополнительные компоненты и предыдущие применения.',savage:'Раз за ход: бросьте именно кости урона оружия второй раз и выберите один набор. Не заменяйте отдельные кости; используйте отдельный бросок оружия и сравните наборы вручную.'};
-                const refresh=()=>{hint.textContent=names[advice.id]+' · '+descriptions[advice.id]+(advice.id.startsWith('lucky')?(pool?' · очки '+(pool.max-pool.used)+'/'+pool.max:' · ресурс не найден'):'')+(['halfling','piercer'].includes(advice.id)&&(selected.size>advice.limit||[...selected].some(i=>!advice.indices.includes(i)))?' · проверьте выбранные кости.':'')+' Расход и ограничения контролирует игрок.';};
-                for(const check of inputs){const old=check.onchange;check.onchange=()=>{old();refresh();};}
-                panel.append(hint);
-                if(['halfling','piercer'].includes(advice.id)&&advice.indices.length)panel.append(make(names[advice.id]+' · выбрать кость',()=>{
-                    selected.clear();for(const check of inputs)check.checked=false;
-                    const index=[...advice.indices].sort((a,b)=>((plan.cells[b].sides+1)/2-plan.cells[b].value)-((plan.cells[a].sides+1)/2-plan.cells[a].value))[0];
-                    selected.add(index);inputs[index].checked=true;for(const check of inputs)check.onchange();refresh();
-                }));
-                refresh();
-            }
-            const seeking=seekingJournalAdvice(c,fresh,i,plan,prior);
-            if(seeking){
-                const hint=el('small');hint.style.cssText='width:100%;line-height:1.4';
-                const refresh=()=>{hint.textContent='Ищущее заклинание · только после промаха магической атакой · '+seeking.cost+' очко чародейства'+(seeking.available===null?' · ресурс не найден':' · доступно '+seeking.available)+' · переброс одного d20; новый результат обязателен.'+(seeking.used?' · в этом броске уже есть переброс: проверьте допустимость.':'')+(selected.size>1||[...selected].some(index=>!seeking.indices.includes(index))?' · выбранные кости не соответствуют Seeking Spell.':'')+' Расход вручную; не оплачивайте повторно.';};
-                for(const check of inputs){const old=check.onchange;check.onchange=()=>{old();refresh();};}
-                panel.append(hint,make('Выбрать d20',()=>{
-                    selected.clear();for(const check of inputs)check.checked=false;
-                    const index=[...seeking.indices].sort((a,b)=>plan.cells[a].value-plan.cells[b].value)[0];
-                    if(index!==undefined){selected.add(index);inputs[index].checked=true;}refresh();
-                }));refresh();
-            }
-            const advice=empoweredJournalAdvice(c,fresh,i,plan,prior);
-            if(advice){
-                const hint=el('small');hint.style.cssText='width:100%;line-height:1.4';
-                const refresh=()=>{hint.textContent='Усиленное заклинание · до '+advice.limit+' костей (Харизма, минимум 1) · выбрано '+selected.size+' · ориентировочно осталось '+advice.remaining+' · стоимость 1 очко'+(advice.available===null?' · ресурс не найден':' · доступно '+advice.available)+(selected.size>advice.remaining?' · превышен ориентировочный лимит':'')+' · новый результат обязателен. Расход вручную; не списывайте повторно, если уже оплатили метамагию.';};
-                for(const check of inputs){const old=check.onchange;check.onchange=()=>{old();refresh();};}
-                panel.append(hint,make('Выбрать выгодные кости',()=>{
-                    selected.clear();for(const check of inputs)check.checked=false;
-                    const indices=advice.indices.filter(index=>plan.cells[index].value<(plan.cells[index].sides+1)/2).slice(0,advice.remaining);
-                    for(const index of indices){selected.add(index);inputs[index].checked=true;}refresh();
-                }));refresh();
+            const adviceList=collectJournalDiceAdvice(c,fresh,i,formula,plan,prior),refreshers=[];
+            if(adviceList.length){
+                const abilities=el('div');abilities.style.cssText='width:100%;display:grid;gap:5px';
+                for(const advice of adviceList){
+                    const block=el('div');block.style.cssText='border:1px solid #8885;border-radius:6px;padding:5px;display:grid;gap:4px';
+                    block.append(el('strong',advice.name));const hint=el('small');block.append(hint);
+                    const refresh=()=>{
+                        const parts=[advice.text];
+                        if(advice.mode==='replace')parts.push('Выбрано '+selected.size+'/'+advice.limit);
+                        if(advice.max!==undefined)parts.push('Лимит по Харизме: '+advice.max);
+                        if(advice.cost!==undefined)parts.push('Стоимость: '+advice.cost+' оч.');
+                        if(advice.resource)parts.push(advice.pool?'Доступно '+advice.pool.available+'/'+advice.pool.max:'Ресурс не найден');
+                        if(advice.used)parts.push('Уже был переброс — проверьте допустимость');
+                        if(journalAdviceWarning(advice,selected))parts.push('Проверьте выбранные кости');
+                        if(advice.resource)parts.push('Расход вручную; не оплачивайте повторно.');
+                        hint.textContent=parts.join(' · ');
+                    };
+                    refreshers.push(refresh);
+                    if(advice.mode==='replace'){
+                        const indices=journalAdviceSelection(advice,plan.cells);
+                        const pick=make(advice.positiveOnly?'Выбрать выгодные кости':'Выбрать кость',()=>{
+                            selected.clear();for(const check of inputs)check.checked=false;
+                            for(const index of indices){selected.add(index);inputs[index].checked=true;}
+                            for(const update of refreshers)update();
+                        });pick.disabled=!indices.length;block.append(pick);
+                    }
+                    abilities.append(block);
+                }
+                for(const check of inputs){const old=check.onchange;check.onchange=()=>{old();for(const refresh of refreshers)refresh();};}
+                panel.append(abilities);for(const refresh of refreshers)refresh();
             }
             panel.append(make('Бросить выбранные в Roll20',()=>{
                 if(!selected.size)return;const latest=getState().activeChar;if(!latest||journalKey(latest)!==k)return;
