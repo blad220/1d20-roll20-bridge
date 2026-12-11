@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      29.2
-// @description  v29.2: native sheet comparison and compact diagnostic export
+// @version      29.3
+// @description  v29.3: spell, weapon and resource audit
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -1509,6 +1509,49 @@
         return {max,estimated};
     }
     // Read only the native summary, never the bridge's own generated text.
+    function collectCharacterSpells(activeChar,classes=parseMulticlass(activeChar),lvl=calcStats(activeChar).lvl){
+        // Собираем заклинания из всех возможных полей основного объекта и массива multiclass
+        const mcSpells = asArray(activeChar.multiclass).flatMap(mc => {
+            if (!mc || typeof mc !== 'object') return [];
+            return [...asArray(mc.spells), ...asArray(mc.cantrips), ...asArray(mc.preparedSpells), ...asArray(mc.classSpells)];
+        });
+        // Fixed racial and subclass spells are not always serialized in the selected spell arrays.
+        const grantedSpells=[];
+        const appendGrant=(slug,ability,sourceClass)=>{
+            if(Object.hasOwn(SPELL_CATALOG,slug))grantedSpells.push({slug,ability,sourceClass});
+        };
+        if(activeChar.raceSlug==='elf-xphb'&&activeChar.raceLineage==='high-elf'){
+            if(lvl>=3)appendGrant('detect-magic-xphb',activeChar.raceSpellAb);
+            if(lvl>=5)appendGrant('misty-step-xphb',activeChar.raceSpellAb);
+        }
+        for(const grant of asArray(activeChar.featGrantsSnap)){
+            const source=classes.find(cl=>grant.id==='sub:'+cl.slug||grant.id==='sub:'+cl.key+'-xphb'||grant.id==='sub:'+cl.key+'-phb');
+            if(!grant.sub||!source)continue;
+            for(const fixed of asArray(grant.fixed)){
+                const required=Number(fixed.lvl);
+                if(!Number.isInteger(required)||required<1||required>source.lvl)continue;
+                const base=String(fixed.key||'').toLowerCase().trim().replace(/[’']/g,'').replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
+                const preferred=base+(rules2024(activeChar)?'-xphb':'-phb');
+                const slug=Object.hasOwn(SPELL_CATALOG,preferred)?preferred:fixed.slug;
+                if(slug)appendGrant(slug,CLASS_META[source.key]?.sc,source.key);
+            }
+        }
+        const rawCharSpells = [
+            ...asArray(activeChar.spells), ...asArray(activeChar.cantrips), ...asArray(activeChar.preparedSpells),
+            ...asArray(activeChar.classSpells), ...asArray(activeChar.mcSpells),
+            ...asArray(activeChar.raceFeatSpells), ...asArray(activeChar.bgFeatSpells), ...asArray(activeChar.featSpellBlock),
+            ...mcSpells, ...grantedSpells
+        ];
+        // Убираем дубликаты заклинаний по слагу
+        const seenSlugs = new Set();
+        const uniqueCharSpells = [];
+        rawCharSpells.forEach(sp => {
+            const sl = typeof sp === 'string' ? sp : (sp?.slug || sp?.name || '');
+            if (sl && !seenSlugs.has(sl)) { seenSlugs.add(sl); uniqueCharSpells.push(sp); }
+        });
+
+        return uniqueCharSpells;
+    }
     function parseNativeSheet(text,c){
         const lines=String(text||'').split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
         const number=x=>/^[+-]?\d+$/.test(x||'')?Number(x):null;
@@ -1537,13 +1580,30 @@
             if(sk>=0&&stop>sk&&stop-sk<100){
                 for(let j=sk+1;j<stop;j++){const k=skills.indexOf(lines[j]);const n=number(lines[j+2]);if(k>=0&&ability[lines[j+1]]&&n!==null)out.skills[SKILLS[k][0]]=n;}
             }
+            const attackStart=lines.indexOf('Атаки',end+1);
+            if(attackStart>=0&&sk>attackStart&&sk-attackStart<100){
+                out.weapons=[];
+                for(const line of lines.slice(attackStart+1,sk)){const m=line.match(/^(.+?)\t([+-]?\d+)\t(\d+[кkd]\d+(?:\s*[+-]\s*\d+)?)(?:\s|$)/iu);if(m)out.weapons.push({name:m[1],attack:Number(m[2]),damage:m[3]});}
+                if(!out.weapons.length)delete out.weapons;
+            }
+            const resourceStart=lines.indexOf('Ресурси класу',end+1);
+            if(resourceStart>=0&&attackStart>resourceStart&&attackStart-resourceStart<60){
+                out.resources={};
+                for(let j=resourceStart+1;j<attackStart-1;j++){const n=number(lines[j+1]);if(n!==null&&n>=0){out.resources[lines[j]]=n;j++;}else if(/^\d+[кkd]\d+$/iu.test(lines[j+1]||'')){out.resources[lines[j]]=lines[j+1];j++;}}
+            }
+            const spellStart=lines.indexOf('Закляття',end+1),spellEnd=spellStart<0?-1:lines.indexOf('Спорядження',spellStart+1);
+            if(spellStart>=0&&spellEnd>spellStart&&spellEnd-spellStart<500){
+                out.spellLines=lines.slice(spellStart+1,spellEnd);
+                out.spellCasting=[];
+                for(const line of out.spellLines){const m=line.match(/^(.+?):\s*(СИЛ|СПР|СТА|ІНТ|МДР|ХАР)\s*·\s*СКЛ\s*(\d+)\s*·\s*атака\s*([+-]?\d+)$/iu);if(m)out.spellCasting.push({name:m[1],stat:ability[m[2].toUpperCase()],dc:Number(m[3]),attack:Number(m[4])});}
+            }
             if(Object.keys(out.scores).length===6&&Number.isInteger(out.hp)&&out.hp>0&&out.hp<=9999)matches.push(out);
         }
         return matches.length===1?matches[0]:null;
     }
     function nativeSheetSnapshot(c){
         if(!c?.id||!c.charName)return null;
-        const key='tm_native_sheet_v2:'+resourceKey(c),{play,...build}=c,fingerprint=JSON.stringify(build);
+        const key='tm_native_sheet_v3:'+resourceKey(c),{play,...build}=c,fingerprint=JSON.stringify(build);
         const ctx=renderCalculationContext?.character===c?renderCalculationContext:null;
         if(ctx?.values.has('nativeSheetSnapshot'))return ctx.values.get('nativeSheetSnapshot');
         let result=null;
@@ -1570,6 +1630,38 @@
         add('Скорость (до состояний)',native.speed,advancedSpeed(c,readTurn(c),gear));
         for(const [k,label] of Object.entries(STATS)){add(label,native.scores?.[k],stats.scores[k]);add('Спасбросок: '+label,native.saves?.[k],stats.mods[k]+(stats.saves.has(k)?stats.pb:0));}
         for(const [k,label,stat] of SKILLS)add(label,native.skills?.[k],checkProfile(stats,checks,k,stat).bonus);
+        const norm=x=>String(x||'').normalize('NFC').toLowerCase().replace(/[’ʼ]/g,"'").trim();
+        const formula=x=>String(x||'').toLowerCase().replace(/[кk]/g,'d').replace(/\s+/g,'').replace(/\+0$/,'');
+        const extraRows=[];
+        const compare=(group,name,a,b)=>extraRows.push({group,name,native:a??null,bridge:b??null});
+        for(const w of native.weapons||[]){
+            const matches=inventoryItems(c).filter(i=>i.data?.wpn&&norm(i.name)===norm(w.name));
+            const profile=matches.length===1?weaponProfile(matches[0],gear,stats.mods,stats.pb,c,stats.classes):null;
+            compare('Оружие',w.name+' · попадание',w.attack,profile?.attack);
+            compare('Оружие',w.name+' · урон',formula(w.damage),profile?formula(profile.damage):null);
+        }
+        const knownSpells=collectCharacterSpells(c,stats.classes,stats.lvl);
+        const spellNames=new Set(knownSpells.flatMap(sp=>{const slug=typeof sp==='string'?sp:sp.slug;return [typeof sp==='object'?sp.name:null,SPELL_CATALOG[slug]?.name].filter(Boolean).map(norm);}));
+        if(native.spellLines){
+            const catalogNames=new Set(Object.values(SPELL_CATALOG).map(x=>norm(x.name)));
+            const names=[...new Set(native.spellLines.map(norm).filter(x=>catalogNames.has(x)))];
+            for(const name of names)compare('Заклинания',name,'Есть',spellNames.has(name)?'Есть':'Нет');
+            // A name absent from the native text is not proof that the spell is unavailable.
+            for(const name of spellNames)if(!names.includes(name))compare('Заклинания',name,null,'Есть');
+        }
+        for(const row of native.spellCasting||[]){if(!row.stat)continue;compare('Магия',row.name+' · Сл',row.dc,8+stats.pb+stats.mods[row.stat]);compare('Магия',row.name+' · атака',row.attack,stats.pb+stats.mods[row.stat]);}
+        const savedResources=readResources(c),suggested=automaticResources(c);
+        for(const row of suggested.filter(slotResource)){
+            const saved=savedResources.filter(x=>x.name===row.name);
+            compare('Ячейки · расчёт / сохранено',row.name,row.max,saved.length?saved.reduce((n,x)=>n+x.max,0):null);
+        }
+        const rogue=stats.classes.find(x=>x.key==='rogue'),wizard=stats.classes.find(x=>x.key==='wizard');
+        for(const [name,value] of Object.entries(native.resources||{})){
+            let expected=null;
+            if(/прихована атака/i.test(name)&&rogue)expected=formula(Math.ceil(rogue.lvl/2)+'d6');
+            if(/магічне відновлення|арканне відновлення/i.test(name)&&wizard)expected=Math.ceil(wizard.lvl/2);
+            compare('Ресурсы · расчёт',name,typeof value==='string'?formula(value):value,expected);
+        }
         const el=(tag,text)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;return n;};
         const det=el('details'),summary=el('summary'),known=rows.filter(r=>r.native!==null&&r.bridge!==null),different=known.filter(r=>r.native!==r.bridge);
         summary.textContent='↔ Синхронизация с 1d20 · '+(known.length?different.length+' отличий / '+known.length:'нет данных');det.append(summary);
@@ -1580,7 +1672,16 @@
         const render=()=>{table.replaceChildren();const tr=el('tr');for(const title of ['Параметр','1d20','Лист','Δ'])tr.append(el('th',title));table.append(tr);
             for(const r of rows){const delta=r.native===null||r.bridge===null?null:r.bridge-r.native;if(only.checked&&delta===0)continue;const row=el('tr');for(const v of [r.name,r.native??'—',r.bridge??'—',delta===null?'—':fmt(delta)])row.append(el('td',String(v)));if(delta!==null&&delta!==0)row.lastChild.style.color='#f59e0b';table.append(row);}
         };only.onchange=render;render();
-        const exportButton=el('button','Экспорт сверки JSON');exportButton.type='button';exportButton.className='tm-rb';exportButton.onclick=()=>{const url=URL.createObjectURL(new Blob([JSON.stringify({version:1,characterId:c.id,source:snapshot?.source||null,capturedAt:snapshot?.at||null,rows},null,2)],{type:'application/json'}));const a=el('a');a.href=url;a.download='1d20_stats_audit.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};det.append(exportButton);host.append(det);
+        for(const group of [...new Set(extraRows.map(r=>r.group))]){
+            const groupRows=extraRows.filter(r=>r.group===group),section=el('details'),mismatch=groupRows.filter(r=>r.native!==null&&r.bridge!==null&&r.native!==r.bridge).length;
+            section.append(el('summary',group+' · '+mismatch+' отличий / '+groupRows.length));
+            if(group.startsWith('Ячейки'))section.append(el('small','Слева расчёт правил скрипта, справа сохранённый максимум; 1d20 не показывает ячейки в этом листе.'));
+            if(group.startsWith('Ресурсы'))section.append(el('small','Сравнение с расчётом, не с остатком использований.'));
+            const t=el('table');t.style.cssText='width:100%;font-size:11px;text-align:left';
+            const draw=()=>{t.replaceChildren();const h=el('tr');for(const x of ['Параметр',group.startsWith('Ячейки')?'Расчёт':'1d20',group.startsWith('Ресурсы')?'Расчёт':'Лист'])h.append(el('th',x));t.append(h);for(const r of groupRows){if(only.checked&&r.native!==null&&r.native===r.bridge)continue;const tr=el('tr');for(const x of [r.name,r.native??'—',r.bridge??'—'])tr.append(el('td',String(x)));if(r.native!==null&&r.bridge!==null&&r.native!==r.bridge)tr.lastChild.style.color='#f59e0b';t.append(tr);}};
+            only.addEventListener('change',draw);draw();section.append(t);det.append(section);
+        }
+        const exportButton=el('button','Экспорт сверки JSON');exportButton.type='button';exportButton.className='tm-rb';exportButton.onclick=()=>{const url=URL.createObjectURL(new Blob([JSON.stringify({version:1,characterId:c.id,source:snapshot?.source||null,capturedAt:snapshot?.at||null,rows,extraRows},null,2)],{type:'application/json'}));const a=el('a');a.href=url;a.download='1d20_stats_audit.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};det.append(exportButton);host.append(det);
     }
     function readHealth(c) {
         try {let x=null;try{x=JSON.parse(localStorage.getItem(healthKey(c))||'null');}catch(e){console.warn('[1d20 bridge] Invalid local HP record',e);}
@@ -5072,46 +5173,7 @@
         }
         const spCache = getSpellCache();
 
-        // Собираем заклинания из всех возможных полей основного объекта и массива multiclass
-        const mcSpells = asArray(activeChar.multiclass).flatMap(mc => {
-            if (!mc || typeof mc !== 'object') return [];
-            return [...asArray(mc.spells), ...asArray(mc.cantrips), ...asArray(mc.preparedSpells), ...asArray(mc.classSpells)];
-        });
-        // Fixed racial and subclass spells are not always serialized in the selected spell arrays.
-        const grantedSpells=[];
-        const appendGrant=(slug,ability,sourceClass)=>{
-            if(Object.hasOwn(SPELL_CATALOG,slug))grantedSpells.push({slug,ability,sourceClass});
-        };
-        if(activeChar.raceSlug==='elf-xphb'&&activeChar.raceLineage==='high-elf'){
-            if(lvl>=3)appendGrant('detect-magic-xphb',activeChar.raceSpellAb);
-            if(lvl>=5)appendGrant('misty-step-xphb',activeChar.raceSpellAb);
-        }
-        for(const grant of asArray(activeChar.featGrantsSnap)){
-            const source=classes.find(cl=>grant.id==='sub:'+cl.slug||grant.id==='sub:'+cl.key+'-xphb'||grant.id==='sub:'+cl.key+'-phb');
-            if(!grant.sub||!source)continue;
-            for(const fixed of asArray(grant.fixed)){
-                const required=Number(fixed.lvl);
-                if(!Number.isInteger(required)||required<1||required>source.lvl)continue;
-                const base=String(fixed.key||'').toLowerCase().trim().replace(/[’']/g,'').replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
-                const preferred=base+(rules2024(activeChar)?'-xphb':'-phb');
-                const slug=Object.hasOwn(SPELL_CATALOG,preferred)?preferred:fixed.slug;
-                if(slug)appendGrant(slug,CLASS_META[source.key]?.sc,source.key);
-            }
-        }
-        const rawCharSpells = [
-            ...asArray(activeChar.spells), ...asArray(activeChar.cantrips), ...asArray(activeChar.preparedSpells),
-            ...asArray(activeChar.classSpells), ...asArray(activeChar.mcSpells),
-            ...asArray(activeChar.raceFeatSpells), ...asArray(activeChar.bgFeatSpells), ...asArray(activeChar.featSpellBlock),
-            ...mcSpells, ...grantedSpells
-        ];
-        // Убираем дубликаты заклинаний по слагу
-        const seenSlugs = new Set();
-        const uniqueCharSpells = [];
-        rawCharSpells.forEach(sp => {
-            const sl = typeof sp === 'string' ? sp : (sp?.slug || sp?.name || '');
-            if (sl && !seenSlugs.has(sl)) { seenSlugs.add(sl); uniqueCharSpells.push(sp); }
-        });
-
+        const uniqueCharSpells=collectCharacterSpells(activeChar,classes,lvl);
         const equipmentSpells=gearSpellEntries(activeChar);
         const charSpellSlugs = uniqueCharSpells.map(s => typeof s === 'string' ? s : s.slug).filter(Boolean);
         const bookmarkLibrary=readNativeBookmarks(activeChar);
