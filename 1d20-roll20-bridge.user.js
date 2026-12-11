@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      29.23
-// @description  v29.23: Seeking Spell advice and verified d20 advantage rerolls
+// @version      29.24
+// @description  v29.24: feat and halfling dice advice, edition-aware Lucky
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -1279,6 +1279,26 @@
         const pool=readResources(c).find(x=>x.id==='auto:sorcery');
         return {indices,cost:metamagicCost('seeking',cl,0),available:pool?Math.max(0,pool.max-pool.used):null,used:prior.length>0};
     }
+    function journalFeatAdviceCore(feats,halfling,kind,cells,prior,baseWeapon,piercing){
+    const eligible=cells.map((cell,index)=>({cell,index})).filter(x=>x.cell.sign===1&&!prior.some(p=>p.index===x.index));
+    const d20=eligible.filter(x=>x.cell.sides===20).map(x=>x.index),ones=eligible.filter(x=>x.cell.sides===20&&x.cell.value===1).map(x=>x.index);
+    const out=[];
+    if(kind==='d20'&&halfling&&ones.length)out.push({id:'halfling',indices:ones,limit:1});
+    if(kind==='d20'&&feats.includes('lucky-phb')&&d20.length)out.push({id:'lucky2014',indices:d20,limit:1});
+    if(kind==='d20'&&feats.includes('lucky-xphb'))out.push({id:'lucky2024',indices:[],limit:0});
+    if(kind==='damage'&&baseWeapon&&piercing&&feats.includes('piercer-tce')&&eligible.length)out.push({id:'piercer',indices:eligible.map(x=>x.index),limit:1});
+    if(kind==='damage'&&baseWeapon&&feats.some(x=>['savage-attacker-phb','savage-attacker-xphb'].includes(x)))out.push({id:'savage',indices:[],limit:0});
+    return out;
+}
+    function journalFeatAdvice(c,row,i,formula,plan,prior){
+        const feats=selectedFeatSlugs(c),race=featureCatalogMatch('races',c,['raceSlug','raceKey','raceName','race','speciesSlug','speciesName','species']);
+        const halfling=!!race&&race[1].features.some(f=>['Удача','Щасливчик'].includes(f[1]))&&race[1].en==='Halfling';
+        const label=String(row.rollLabels?.[i]||''),key=String(row.groupKey||'');
+        const d20=/^(?:1?d20|2d20k[hl]1)(?:[+-]|$)/i.test(String(formula).replace(/\s+/g,''))&&(row.phase==='attack'||(!row.phase&&/^(?:результат|попадание|атака|спасбросок)(?:\s|$|[:(])/iu.test(label)));
+        const baseWeapon=row.phase==='damage'&&key.startsWith('weapon:')&&/^Урон · [^\d.]+(?: \d+)?$/iu.test(label);
+        const piercing=baseWeapon&&/колющий/i.test(label);
+        return journalFeatAdviceCore(feats,halfling,d20?'d20':row.phase==='damage'?'damage':'',plan.cells,prior,baseWeapon,piercing);
+    }
     function mountJournalReroll(line,c,k,row,i,formula,host){
         const el=(tag,t)=>{const n=document.createElement(tag);if(t!==undefined)n.textContent=t;return n;};
         const button=el('button','↻ Кости');button.type='button';button.className='tm-rb';line.append(button);
@@ -1297,6 +1317,21 @@
                 check.onchange=()=>{if(check.checked)selected.add(index);else selected.delete(index);};
                 label.append(check,document.createTextNode(' d'+cell.sides+': '+dice[index].value+(cell.value!==dice[index].value?' → '+cell.value:'')+(cell.dropped?' (отброшен)':'')));panel.append(label);inputs.push(check);
             });
+            for(const advice of journalFeatAdvice(c,fresh,i,formula,plan,prior)){
+                const hint=el('small');hint.style.cssText='width:100%;line-height:1.4';
+                const pool=readResources(c).find(r=>r.id==='auto:lucky');
+                const names={halfling:'Удача полурослика',lucky2014:'Lucky (2014)',lucky2024:'Lucky (2024)',piercer:'Piercer',savage:'Savage Attacker'};
+                const descriptions={halfling:'Натуральная 1 на d20: перебросьте одну подходящую кость и используйте новый результат.',lucky2014:'Дополнительный d20 за очко удачи; выбор результата по правилам 2014. Обычная замена кости не моделирует Lucky полностью. Используйте отдельный бросок и ручную поправку.',lucky2024:'Очко удачи даёт преимущество вашему D20 Test или помеху атаке против вас. Это не обычный переброс: выберите режим броска до разрешения результата.',piercer:'Один кубик колющего урона атаки, раз за ход; новый результат обязателен. Проверьте принадлежность кости колющему урону, дополнительные компоненты и предыдущие применения.',savage:'Раз за ход: бросьте именно кости урона оружия второй раз и выберите один набор. Не заменяйте отдельные кости; используйте отдельный бросок оружия и сравните наборы вручную.'};
+                const refresh=()=>{hint.textContent=names[advice.id]+' · '+descriptions[advice.id]+(advice.id.startsWith('lucky')?(pool?' · очки '+(pool.max-pool.used)+'/'+pool.max:' · ресурс не найден'):'')+(['halfling','piercer'].includes(advice.id)&&(selected.size>advice.limit||[...selected].some(i=>!advice.indices.includes(i)))?' · проверьте выбранные кости.':'')+' Расход и ограничения контролирует игрок.';};
+                for(const check of inputs){const old=check.onchange;check.onchange=()=>{old();refresh();};}
+                panel.append(hint);
+                if(['halfling','piercer'].includes(advice.id)&&advice.indices.length)panel.append(make(names[advice.id]+' · выбрать кость',()=>{
+                    selected.clear();for(const check of inputs)check.checked=false;
+                    const index=[...advice.indices].sort((a,b)=>((plan.cells[b].sides+1)/2-plan.cells[b].value)-((plan.cells[a].sides+1)/2-plan.cells[a].value))[0];
+                    selected.add(index);inputs[index].checked=true;for(const check of inputs)check.onchange();refresh();
+                }));
+                refresh();
+            }
             const seeking=seekingJournalAdvice(c,fresh,i,plan,prior);
             if(seeking){
                 const hint=el('small');hint.style.cssText='width:100%;line-height:1.4';
