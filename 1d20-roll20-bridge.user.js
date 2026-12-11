@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      30.2
-// @description  v30.2: explicit minimum die values in combat journal
+// @version      30.3
+// @description  v30.3: ordered die adjustments and individual undo
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -1235,11 +1235,11 @@
         if(mode&&!(p.sides===20&&p.group.length===2&&['kh1','kl1'].includes(mode)))return null;
         const original=p.group.map(d=>d.value);
         if(mode&&p.value!==(mode==='kh1'?Math.max(...original):Math.min(...original)))return null;
-        for(const d of p.group)cells.push({value:d.value,sides:p.sides,sign:p.sign,dropped:!!d.dropped});
+        for(const d of p.group)cells.push({value:d.value,natural:d.value,original:d.value,sides:p.sides,sign:p.sign,dropped:!!d.dropped});
         groups.push({start,count:p.group.length,mode,sign:p.sign,original:p.value});
     }
     const seen=new Set();
-    for(const change of changes){const i=change.index,v=change.value;if(!Number.isInteger(i)||!cells[i]||seen.has(i)||!Number.isInteger(v)||v<1||v>cells[i].sides)return null;seen.add(i);cells[i].value=v;}
+    for(const change of changes){const i=change.index,v=change.value,cell=cells[i];if(!Number.isInteger(i)||!cell||!Number.isInteger(v)||v<1||v>cell.sides)return null;if(change.kind==='minimum'){if(cell.sign!==1||v<2)return null;cell.value=Math.max(cell.value,v);}else{if(seen.has(i))return null;seen.add(i);cell.natural=v;cell.value=v;}}
     let sum=total;
     for(const g of groups){
         const group=cells.slice(g.start,g.start+g.count),values=group.map(d=>d.value);
@@ -1255,7 +1255,7 @@
     }
     function journalDiceMinimum(plan,prior,indices,minimum){
         if(!plan||!Array.isArray(plan.cells)||!Array.isArray(prior)||!Array.isArray(indices)||!indices.length||!Number.isInteger(minimum)||minimum<2)return null;
-        const seen=new Set(prior.map(x=>x.index)),changes=[...prior];
+        const seen=new Set(),changes=[...prior];
         for(const index of indices){const cell=plan.cells[index];if(!Number.isInteger(index)||!cell||seen.has(index)||cell.sign!==1||minimum>cell.sides)return null;seen.add(index);if(cell.value<minimum)changes.push({index,value:minimum,kind:'minimum'});}
         return changes.length>prior.length?changes:null;
     }
@@ -1541,9 +1541,9 @@
             if(/^(?:1?d20|2d20k[hl]1)(?:[+-]|$)/i.test(String(formula).replace(/\s+/g,'')))mountJournalPortentReference(panel,c,el);
             if(!editable){panel.append(el('small',plan?'Для перебросов сначала очистите ручную поправку результата.':'Переброс отдельных костей недоступен: требуется подтверждённая разбивка и поддерживаемая формула.'));line.append(panel);return;}
             plan.cells.forEach((cell,index)=>{
-                const label=el('label'),check=el('input');check.type='checkbox';check.disabled=prior.some(x=>x.index===index);
+                const label=el('label'),check=el('input');check.type='checkbox';check.disabled=false;
                 check.onchange=()=>{if(check.checked)selected.add(index);else selected.delete(index);};
-                label.append(check,document.createTextNode(' d'+cell.sides+': '+dice[index].value+(cell.value!==dice[index].value?' → '+cell.value:'')+(cell.dropped?' (отброшен)':'')));panel.append(label);inputs.push(check);
+                const values=el('span',' d'+cell.sides+': ');const natural=el('b',String(cell.natural));natural.style.color=cell.natural===1?'#f87171':cell.sides===20&&cell.natural===20?'#4ade80':'';natural.title='Натуральный результат после переброса; исходный: '+cell.original;values.append(natural,document.createTextNode((cell.original!==cell.natural?' (исходный '+cell.original+')':'')+(cell.value!==cell.natural?' → '+cell.value:'')+(cell.dropped?' (отброшен)':'')));label.append(check,values);panel.append(label);inputs.push(check);
             });
             const minimumBox=el('details');minimumBox.style.cssText='width:100%;border:1px solid #8885;border-radius:6px;padding:5px';
             minimumBox.append(el('summary','Минимум на кубиках'),el('small','Выберите кости. Это поправка к значению, не новый бросок. Применимость способности проверяет игрок.'));
@@ -1557,11 +1557,26 @@
             };
             minimumBox.append(make('Задать минимум выбранным',()=>{if(!selected.size)return alert('Выберите кости.');const v=prompt('Минимум (целое число от 2)','3');if(v===null)return;if(!/^\d+$/.test(v.trim()))return alert('Введите целое число.');applyMinimum(Number(v),[...selected],'Минимум на кубиках');}));
             if(plan.cells.some(x=>x.sides===20)&&/^(?:1?d20|2d20k[hl]1)(?:[+-]|$)/i.test(String(formula).replace(/\s+/g,''))&&row.phase!=='attack'&&row.phase!=='damage'){
-                minimumBox.append(make('Reliable Talent · минимум 10',()=>{const indices=plan.cells.map((x,j)=>({x,j})).filter(({x,j})=>x.sides===20&&!x.dropped&&x.sign===1&&x.value<10&&!prior.some(p=>p.index===j)).map(({j})=>j);if(!indices.length)return alert('Нет подходящего d20.');if(confirm('Только проверка характеристики с применимым владением. Не спасбросок или атака. Убедитесь, что минимум ещё не учтён.'))applyMinimum(10,indices,'Reliable Talent');}));
+                minimumBox.append(make('Reliable Talent · минимум 10',()=>{const indices=plan.cells.map((x,j)=>({x,j})).filter(({x,j})=>x.sides===20&&!x.dropped&&x.sign===1&&x.value<10).map(({j})=>j);if(!indices.length)return alert('Нет подходящего d20.');if(confirm('Только проверка характеристики с применимым владением. Не спасбросок или атака. Убедитесь, что минимум ещё не учтён.'))applyMinimum(10,indices,'Reliable Talent');}));
             }
             const weaponIndices=row.phase==='damage'?journalWeaponDiceIndices(formula,row.weaponDice,plan.cells):[];
-            if(weaponIndices.length)minimumBox.append(make('Great Weapon Fighting (2024) · минимум 3',()=>{const indices=weaponIndices.filter(j=>plan.cells[j].value<3&&!prior.some(p=>p.index===j));if(!indices.length)return alert('Нет подходящих костей.');if(confirm('Проверьте стиль боя и атаку подходящим оружием в двух руках. Применить только к базовым костям оружия?'))applyMinimum(3,indices,'Great Weapon Fighting (2024)');}));
+            if(weaponIndices.length)minimumBox.append(make('Great Weapon Fighting (2024) · минимум 3',()=>{const indices=weaponIndices.filter(j=>plan.cells[j].value<3);if(!indices.length)return alert('Нет подходящих костей.');if(confirm('Проверьте стиль боя и атаку подходящим оружием в двух руках. Применить только к базовым костям оружия?'))applyMinimum(3,indices,'Great Weapon Fighting (2024)');}));
             panel.append(minimumBox);
+            if(prior.length){
+                const chain=el('details');chain.style.cssText='width:100%;border:1px solid #8885;border-radius:6px;padding:5px';chain.append(el('summary','Цепочка изменений · '+prior.length));
+                const initial=journalRerollPlan(formula,dice,total,[]);chain.append(el('small','Исходный итог: '+initial.total));
+                prior.forEach((step,j)=>{
+                    const before=journalRerollPlan(formula,dice,total,prior.slice(0,j)),after=journalRerollPlan(formula,dice,total,prior.slice(0,j+1));
+                    const item=el('div');item.style.cssText='display:flex;gap:5px;align-items:center;flex-wrap:wrap';item.append(el('span',(step.kind==='minimum'?'Минимум':'Переброс')+' · кость '+(step.index+1)+': '+before.cells[step.index].value+' → '+after.cells[step.index].value+' · итог '+before.total+' → '+after.total),make('Отменить',()=>{
+                        const active=getState().activeChar,rows=journalRows(k),latest=rows.find(x=>x.id===row.id);
+                        if(!active||journalKey(active)!==k||battleState(k).current!==battleOf(row)||!latest||latest.formulas?.[i]!==formula||JSON.stringify(latest.rerolls?.[i]||[])!==JSON.stringify(prior)||String(latest.overrides?.[i])!==String(fresh.overrides?.[i])||JSON.stringify(GM_getValue('tm_journal_dice:'+row.id,{})[i])!==JSON.stringify(dice)||String(GM_getValue('tm_journal_result:'+row.id,{})[i])!==String(raw))return alert('Запись изменилась. Откройте заново.');
+                        const changes=prior.filter((_,n)=>n!==j),next=journalRerollPlan(formula,dice,total,changes);if(!next)return alert('Невозможно пересчитать оставшиеся изменения.');
+                        if(!confirm('Отменить выбранное изменение? Итог '+plan.total+' → '+next.total+'; остальные сохраняются.'))return;
+                        const rerolls={...latest.rerolls},overrides={...latest.overrides};if(changes.length){rerolls[i]=changes;overrides[i]=String(next.total);}else{delete rerolls[i];delete overrides[i];}
+                        journalWrite(k,rows.map(x=>x.id===row.id?{...x,rerolls,overrides,resultEdits:journalResultHistory(x,i,plan.total,next.total,'Отмена отдельного изменения костей')}:x));mountJournal(host,c);
+                    }));chain.append(item);
+                });panel.append(chain);
+            }
             const adviceList=collectJournalDiceAdvice(c,fresh,i,formula,plan,prior),refreshers=[];
             if(adviceList.length){
                 const abilities=el('div');abilities.style.cssText='width:100%;display:grid;gap:5px';
@@ -1595,14 +1610,14 @@
                 panel.append(abilities);for(const refresh of refreshers)refresh();
             }
             panel.append(make('Бросить выбранные в Roll20',()=>{
-                if(!selected.size)return;const latest=getState().activeChar;if(!latest||journalKey(latest)!==k||battleState(k).current!==battleOf(row))return;
+                if(!selected.size)return;if([...selected].some(j=>prior.some(p=>p.index===j)))return alert('Для переброса выберите кости без предыдущих изменений; минимум можно применять повторно.');const latest=getState().activeChar;if(!latest||journalKey(latest)!==k||battleState(k).current!==battleOf(row))return;
                 let cmd='&{template:default} {{name=Переброс — '+safeRollText(row.name)+'}}';for(const index of selected)cmd+=' {{Кость '+(index+1)+'=[[1d'+plan.cells[index].sides+']]}}';
                 const old=journalContext;journalContext={name:'Переброс костей',groupName:row.groupName||row.name,explicitGroup:row.groupId||row.id,round:row.round,phase:'extra',record:true,rerollSource:{id:row.id,formulaIndex:i,indices:[...selected]}};try{pushRoll(cmd,'Переброс костей','check');}finally{journalContext=old;}
             }),make('Применить из Roll20',()=>{
                 const rows=journalRows(k),latest=rows.find(x=>x.id===row.id);
                 if(!latest||JSON.stringify(latest.rerolls?.[i]||[])!==JSON.stringify(prior)||String(latest.overrides?.[i])!==String(fresh.overrides?.[i]))return alert('Запись изменилась. Откройте заново.');
                 const candidates=rows.filter(x=>x.rerollSource?.id===row.id&&x.rerollSource.formulaIndex===i&&battleOf(x)===battleOf(row)).reverse();
-                const source=candidates[0];if(!source)return alert('Сначала отправьте переброс в Roll20.');
+                const source=candidates[0];if(!source)return alert('Сначала отправьте переброс в Roll20.');if(latest.resultEdits?.some(e=>e.source===source.id))return alert('Этот переброс уже применялся. Отправьте новый.');
                 const values=GM_getValue('tm_journal_result:'+source.id,{})||{},indices=source.rerollSource.indices;
                 const changes=linkedJournalRerollChanges(plan,prior,indices,source.formulas,values);
                 if(!changes)return alert('Последний переброс ещё не подтверждён или кости уже изменены.');
@@ -1610,7 +1625,7 @@
                 if(!confirm('Применить подтверждённый переброс? '+plan.total+' → '+next.total))return;
                 journalWrite(k,rows.map(x=>x.id===row.id?{...x,rerolls:{...x.rerolls,[i]:changes},overrides:{...x.overrides,[i]:String(next.total)},resultEdits:journalResultHistory(x,i,plan.total,next.total,'Переброс Roll20',source.id)}:x));mountJournal(host,c);
             }),make('Внести результаты',()=>{
-                if(!selected.size)return;const changes=[...prior];for(const index of selected){const v=prompt('Новый результат d'+plan.cells[index].sides+' для кости '+(index+1),'');if(v===null)return;if(!/^\d+$/.test(v.trim()))return alert('Введите число.');changes.push({index,value:Number(v)});}
+                if(!selected.size)return;if([...selected].some(j=>prior.some(p=>p.index===j)))return alert('Эти кости уже изменены.');const changes=[...prior];for(const index of selected){const v=prompt('Новый результат d'+plan.cells[index].sides+' для кости '+(index+1),'');if(v===null)return;if(!/^\d+$/.test(v.trim()))return alert('Введите число.');changes.push({index,value:Number(v)});}
                 const next=journalRerollPlan(formula,dice,total,changes);if(!next)return alert('Недопустимый результат.');
                 const rows=journalRows(k),latest=rows.find(x=>x.id===row.id);if(!latest||JSON.stringify(latest.rerolls?.[i]||[])!==JSON.stringify(prior)||String(latest.overrides?.[i])!==String(fresh.overrides?.[i]))return alert('Запись изменилась. Откройте заново.');
                 journalWrite(k,rows.map(x=>x.id===row.id?{...x,rerolls:{...x.rerolls,[i]:changes},overrides:{...x.overrides,[i]:String(next.total)},resultEdits:journalResultHistory(x,i,plan.total,next.total,'Ручной переброс',null)}:x));mountJournal(host,c);
