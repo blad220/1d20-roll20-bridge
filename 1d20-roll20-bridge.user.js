@@ -1531,8 +1531,7 @@
             for(let j=end+1;j<Math.min(end+32,lines.length);j++){
                 const key=ability[lines[j]];if(!key)continue;
                 const score=number(lines[j+1]),save=lines[j+3]?.match(/^РК\s+([+-]?\d+)$/);
-                if(score!==null&&score>=1&&score<=30)out.scores[key]=score;
-                if(save)out.saves[key]=Number(save[1]);
+                if(save&&score!==null&&score>=1&&score<=30){out.scores[key]=score;out.saves[key]=Number(save[1]);}
             }
             const sk=lines.indexOf('Навички',end+1),stop=sk<0?-1:lines.indexOf('Володіння',sk+1);
             if(sk>=0&&stop>sk&&stop-sk<100){
