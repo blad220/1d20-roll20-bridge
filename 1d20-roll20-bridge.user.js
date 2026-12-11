@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      30.3
-// @description  v30.3: ordered die adjustments and individual undo
+// @version      30.4
+// @description  v30.4: reversible ordered total modifiers
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -1414,14 +1414,17 @@
 }
     function normalizeJournalModifier(v){
     if(!v||typeof v.id!=='string'||!v.id||typeof v.name!=='string'||!v.name.trim()||typeof v.formula!=='string'||!v.formula.trim())return null;
-    if(!['all','attack','damage','save','check'].includes(v.phase)||!['add','minimum','maximum','set'].includes(v.mode))return null;
+    if(!['all','attack','damage','save','check'].includes(v.phase)||!['add','minimum','maximum','set','multiply','divide'].includes(v.mode))return null;
     return {id:v.id.slice(0,100),name:v.name.trim().slice(0,160),formula:v.formula.trim().slice(0,120),phase:v.phase,mode:v.mode};
 }
     function journalModifierValue(base,operand,mode){
     if(!Number.isFinite(base)||!Number.isInteger(operand)||Math.abs(operand)>9999)return null;
-    const next=mode==='add'?base+operand:mode==='minimum'?Math.max(base,operand):mode==='maximum'?Math.min(base,operand):mode==='set'?operand:NaN;
-    return Number.isFinite(next)?next:null;
+    const next=mode==='add'?base+operand:mode==='minimum'?Math.max(base,operand):mode==='maximum'?Math.min(base,operand):mode==='set'?operand:mode==='multiply'?base*operand:mode==='divide'&&operand>0?Math.floor(base/operand):NaN;
+    return Number.isSafeInteger(next)?next:null;
 }
+    function journalTotalChain(base,steps){if(!Number.isSafeInteger(base)||!Array.isArray(steps)||steps.length>100)return null;const trace=[];for(const step of steps){if(!step||typeof step.name!=='string')return null;const next=journalModifierValue(base,step.operand,step.mode);if(next===null)return null;trace.push({...step,from:base,to:next});base=next;}return {total:base,trace};}
+    function journalTotalBase(row,i,formula){const raw=GM_getValue('tm_journal_result:'+row.id,{})?.[i];if(raw===undefined||!String(raw).trim())return null;const total=Number(String(raw).replace(',','.')),changes=row.rerolls?.[i]||[];if(!Number.isSafeInteger(total))return null;if(!changes.length)return total;return journalRerollPlan(formula,GM_getValue('tm_journal_dice:'+row.id,{})?.[i],total,changes)?.total??null;}
+    function journalAppendTotal(row,i,formula,step){const base=journalTotalBase(row,i,formula),old=row.totalSteps?.[i]||[],chain=journalTotalChain(base,old);if(!chain||String(row.overrides?.[i]??base)!==String(chain.total))return null;const steps=[...old,step],next=journalTotalChain(base,steps);if(!next)return null;return {...row,totalSteps:{...row.totalSteps,[i]:steps},overrides:{...row.overrides,[i]:String(next.total)},resultEdits:journalResultHistory(row,i,chain.total,next.total,step.name,step.source)};}
     function journalModifierKey(c){return 'tm_journal_modifiers_v1:'+resourceKey(c);}
     function readJournalModifiers(c){try{const rows=JSON.parse(localStorage.getItem(journalModifierKey(c))||'[]');return Array.isArray(rows)?rows.map(normalizeJournalModifier).filter(Boolean).slice(0,100):[];}catch(_){return [];}}
     function journalModifierPhase(row,i){
@@ -1454,7 +1457,7 @@
         const select=el('select'),name=el('input'),expression=el('input'),phase=el('select'),mode=el('select'),preview=el('small');
         name.placeholder='Название / источник';name.maxLength=160;expression.placeholder='Формула, например $pb';expression.maxLength=120;
         for(const [v,label] of Object.entries({all:'Все броски',attack:'Атака',damage:'Урон',save:'Спасбросок',check:'Проверка'}))phase.add(new Option(label,v));
-        for(const [v,label] of Object.entries({add:'Прибавить / вычесть',minimum:'Минимальный итог',maximum:'Максимальный итог',set:'Заменить итог'}))mode.add(new Option(label,v));
+        for(const [v,label] of Object.entries({add:'Прибавить / вычесть',minimum:'Минимальный итог',maximum:'Максимальный итог',set:'Заменить итог',multiply:'Умножить итог',divide:'Разделить (округление вниз)'}))mode.add(new Option(label,v));
         const snapshot=String(row.overrides?.[i]??GM_getValue('tm_journal_result:'+row.id,{})?.[i]??'');
         const base=snapshot.trim()?Number(snapshot.replace(',','.')):NaN,kind=journalModifierPhase(row,i);
         const reload=(id='')=>{select.replaceChildren(new Option('Новый модификатор',''));for(const v of readJournalModifiers(c))select.add(new Option(v.name+' · '+v.phase,v.id));select.value=id;};
@@ -1469,7 +1472,7 @@
                 if(!fresh||fresh.formulas?.[i]!==formula||String(fresh.overrides?.[i]??GM_getValue('tm_journal_result:'+row.id,{})?.[i]??'')!==snapshot)throw Error('Запись изменилась. Откройте заново.');
                 if(p.bounds)throw Error('Сначала бросьте дополнительные кости и примените подтверждённый результат.');
                 if(!confirm(p.v.name+': '+base+' → '+p.next+(p.v.phase!=='all'&&p.v.phase!==kind?' (тип броска не совпадает)':'')+'; ресурс вручную.'))return;
-                journalWrite(k,rows.map(x=>x.id===row.id?{...x,overrides:{...x.overrides,[i]:String(p.next)},resultEdits:journalResultHistory(x,i,base,p.next,p.v.name+' · '+p.v.formula+' = '+p.resolved)}:x));mountJournal(host,c);
+                const updated=journalAppendTotal(fresh,i,formula,{name:p.v.name+' · '+p.v.formula,mode:p.v.mode,operand:Number(p.resolved)});if(!updated)throw Error('Старая ручная поправка или недопустимая цепочка. Сначала очистите итог.');journalWrite(k,rows.map(x=>x.id===row.id?updated:x));mountJournal(host,c);
             }catch(e){alert(e.message);}
         }),el('small','Изменяется итог, не отдельная кость. Расход ресурсов и применимость контролирует игрок.'));
         const pending=el('div');
@@ -1491,7 +1494,7 @@
                 if(!freshTarget())return alert('Исходная запись изменилась.');
                 const rows=journalRows(k),x=rows.find(x=>x.id===row.id);if(x?.resultEdits?.some(e=>e.source===source.id))return alert('Этот бросок уже применялся.');
                 if(!confirm(meta.name+': '+base+' → '+result.total+'; ресурс вручную.'))return;
-                journalWrite(k,rows.map(x=>x.id===row.id?{...x,overrides:{...x.overrides,[i]:String(result.total)},resultEdits:journalResultHistory(x,i,base,result.total,meta.name+' · '+meta.resolved+' = '+result.value,source.id)}:x));mountJournal(host,c);
+                const updated=journalAppendTotal(x,i,formula,{name:meta.name+' · '+meta.resolved,mode:'add',operand:result.value,source:source.id});if(!updated)return alert('Сначала очистите старую ручную поправку.');journalWrite(k,rows.map(x=>x.id===row.id?updated:x));mountJournal(host,c);
             }));
         }),pending);
         reload();panel.append(block);mountFormulaHelp(expression,c);refresh();
@@ -1511,7 +1514,7 @@
             if(!fresh||fresh.formulas?.[i]!==formula||String(fresh.overrides?.[i]??GM_getValue('tm_journal_result:'+row.id,{})?.[i]??'')!==snapshot||JSON.stringify(fresh.rerolls?.[i]||[])!==JSON.stringify(row.rerolls?.[i]||[]))return alert('Запись изменилась. Откройте заново.');
             if(!next)return alert('Некорректная поправка.');
             if(!confirm(next.reason+': '+base+' → '+next.total+'; ресурс учитывается вручную.'))return;
-            journalWrite(k,rows.map(x=>x.id===row.id?{...x,overrides:{...x.overrides,[i]:String(next.total)},resultEdits:[...(Array.isArray(x.resultEdits)?x.resultEdits:[]),{index:i,from:snapshot,to:String(next.total),reason:next.reason,ts:Date.now()}].slice(-100)}:x));mountJournal(host,c);
+            const updated=journalAppendTotal(fresh,i,formula,{name:next.reason,mode:'add',operand:Number(delta.value)});if(!updated)return alert('Сначала очистите старую ручную поправку.');journalWrite(k,rows.map(x=>x.id===row.id?updated:x));mountJournal(host,c);
         }),el('small','Для ситуационных бонусов и штрафов. Не изменяет HP, исходные кости или заряды предмета.'));refresh();panel.append(block);
     }
     function mountJournalPortentReference(panel,c,el){
@@ -1523,6 +1526,13 @@
         block.append(el('small','Предзнаменование выбирается до броска. Для подготовки и отметки расхода используйте существующий ресурс Portent. Не заменяйте уже совершённый бросок автоматически.'));
         panel.append(block);
     }
+    function mountJournalTotalChain(panel,c,k,row,i,formula,host,make,el){
+        const steps=row.totalSteps?.[i]||[];if(!steps.length)return;
+        const base=journalTotalBase(row,i,formula),chain=journalTotalChain(base,steps);if(!chain||String(chain.total)!==String(row.overrides?.[i]))return;
+        const block=el('details');block.style.cssText='width:100%;border:1px solid #8885;border-radius:6px;padding:5px';block.append(el('summary','Модификаторы итога · '+steps.length),el('small','После изменений костей: '+base));
+        const edit=(j,move)=>{const active=getState().activeChar,rows=journalRows(k),fresh=rows.find(x=>x.id===row.id);if(!active||journalKey(active)!==k||battleState(k).current!==battleOf(row)||!fresh||fresh.formulas?.[i]!==formula||JSON.stringify(fresh.totalSteps?.[i]||[])!==JSON.stringify(steps)||String(fresh.overrides?.[i])!==String(row.overrides?.[i])||journalTotalBase(fresh,i,formula)!==base)return alert('Запись изменилась.');const next=[...steps];if(move===0)next.splice(j,1);else{if(!next[j+move])return;[next[j],next[j+move]]=[next[j+move],next[j]];}const result=journalTotalChain(base,next);if(!result)return alert('Недопустимая цепочка.');if(!confirm('Итог '+chain.total+' → '+result.total+'?'))return;const totalSteps={...fresh.totalSteps},overrides={...fresh.overrides};if(next.length){totalSteps[i]=next;overrides[i]=String(result.total);}else{delete totalSteps[i];if(fresh.rerolls?.[i]?.length)overrides[i]=String(base);else delete overrides[i];}journalWrite(k,rows.map(x=>x.id===row.id?{...x,totalSteps,overrides,resultEdits:journalResultHistory(x,i,chain.total,result.total,move?'Порядок модификаторов':'Отмена модификатора')}:x));mountJournal(host,c);};
+        chain.trace.forEach((step,j)=>{const line=el('div');line.style.cssText='display:flex;gap:4px;flex-wrap:wrap;align-items:center';const up=make('↑',()=>edit(j,-1)),down=make('↓',()=>edit(j,1));up.disabled=j===0;down.disabled=j===steps.length-1;line.append(el('span',step.name+' · '+step.mode+' '+step.operand+' · '+step.from+' → '+step.to),up,down,make('Отменить',()=>edit(j,0)));block.append(line);});panel.append(block);
+    }
     function mountJournalReroll(line,c,k,row,i,formula,host){
         const el=(tag,t)=>{const n=document.createElement(tag);if(t!==undefined)n.textContent=t;return n;};
         const button=el('button','↻ Кости');button.type='button';button.className='tm-rb';line.append(button);
@@ -1530,7 +1540,7 @@
             const fresh=journalRows(k).find(x=>x.id===row.id);if(!fresh)return;
             const raw=GM_getValue('tm_journal_result:'+row.id,{})[i],dice=GM_getValue('tm_journal_dice:'+row.id,{})[i],total=Number(String(raw).replace(',','.'));
             const prior=fresh.rerolls?.[i]||[],plan=journalRerollPlan(formula,dice,total,prior);
-            const editable=!!plan&&!(fresh.overrides?.[i]!==undefined&&(!prior.length||String(fresh.overrides[i])!==String(plan.total)));
+            const editable=!!plan&&!(fresh.totalSteps?.[i]?.length)&&!(fresh.overrides?.[i]!==undefined&&(!prior.length||String(fresh.overrides[i])!==String(plan.total)));
 
             const existing=line.querySelector('.tm-journal-reroll');if(existing){existing.remove();return;}
             const panel=el('div');panel.className='tm-journal-reroll';panel.style.cssText='width:100%;display:flex;flex-wrap:wrap;gap:5px;align-items:center';
@@ -1538,8 +1548,9 @@
             const make=(t,fn)=>{const b=el('button',t);b.type='button';b.className='tm-rb';b.onclick=fn;return b;};
             mountJournalNamedAdjustment(panel,c,k,fresh,i,formula,host,make,el);
             mountJournalModifierPresets(panel,c,k,fresh,i,formula,host,make,el);
+            mountJournalTotalChain(panel,c,k,fresh,i,formula,host,make,el);
             if(/^(?:1?d20|2d20k[hl]1)(?:[+-]|$)/i.test(String(formula).replace(/\s+/g,'')))mountJournalPortentReference(panel,c,el);
-            if(!editable){panel.append(el('small',plan?'Для перебросов сначала очистите ручную поправку результата.':'Переброс отдельных костей недоступен: требуется подтверждённая разбивка и поддерживаемая формула.'));line.append(panel);return;}
+            if(!editable){panel.append(el('small',plan?'Для изменения костей сначала отмените модификаторы итога или очистите старую ручную поправку.':'Переброс отдельных костей недоступен: требуется подтверждённая разбивка и поддерживаемая формула.'));line.append(panel);return;}
             plan.cells.forEach((cell,index)=>{
                 const label=el('label'),check=el('input');check.type='checkbox';check.disabled=false;
                 check.onchange=()=>{if(check.checked)selected.add(index);else selected.delete(index);};
@@ -1662,7 +1673,7 @@
         for(const items of [...groups.values()].sort((a,b)=>b[0].row.round-a[0].row.round||a[0].k.localeCompare(b[0].k)||battleOf(a[0].row).localeCompare(battleOf(b[0].row))||b[0].row.ts-a[0].row.ts)){items.reverse();const {row:first,k}=items[0],roundId=k+'|'+battleOf(first)+'|'+first.round;if(prevRound!==roundId){list.append(ledgerHeader(k,battleOf(first),first.round));prevRound=roundId;}
             const card=el('details',undefined,'tm-journal-card');const disclosureKey=JSON.stringify([k,battleOf(first),first.round,first.groupId||first.id]);card.open=journalGroupOpen.get(disclosureKey)??true;card.addEventListener('toggle',()=>{if(card.isConnected)journalGroupOpen.set(disclosureKey,card.open);});const heading=el('summary',undefined,'tm-journal-group-head');heading.append(el('strong',(first.groupName||first.name)+' · '+items.length),btn('+ Запись',()=>addManual(k,first)));if(k===own&&!archived)heading.append(btn('+ Бросок',()=>extraRoll(first)));heading.addEventListener('click',e=>{if(e.target.closest('button'))e.preventDefault();});card.append(heading);const fullGroup=renderRows(k).filter(r=>r.roundLedger!==true&&battleOf(r)===battleOf(first)&&r.round===first.round&&(r.groupId||r.id)===(first.groupId||first.id));const costs=journalGroupCosts(fullGroup);const costBar=el('div',undefined,'tm-journal-tabs');costBar.style.cssText='align-items:center;gap:4px';costBar.append(el('small','Расход: '+(costs.length?costs.map(x=>({action:'ОД',bonus:'БД',reaction:'Р'})[x]).join(' · '):'Нет')));if(k===own){for(const [key,label] of [['action','ОД'],['bonus','БД'],['reaction','Р']]){const b=btn(label,()=>{const next=costs.includes(key)?costs.filter(x=>x!==key):[...costs,key];const ids=new Set(fullGroup.map(r=>r.id));journalWrite(k,journalRows(k).map(r=>ids.has(r.id)?{...r,groupCosts:next}:r));mountJournal(host,c);});b.setAttribute('aria-pressed',String(costs.includes(key)));b.title='Отметить или снять расход группы: '+label;costBar.append(b);}}card.append(costBar);if(journalTab==='all')card.append(el('small',first.character|| (k===own?c.charName:k.slice('tm_combat_journal_v1:'.length))));
             for(const {row,k} of items){const sub=el('div',undefined,'tm-journal-entry'),head=el('div',undefined,'tm-journal-head');head.append(el('strong',row.name=== (first.groupName||first.name)?({attack:'Попадание',damage:'Урон',save:'Спасброски / эффекты',effect:'Эффект'}[row.phase]||row.name):row.name),btn('✎',()=>edit(k,row)),btn('×',()=>change(k,row.id,()=>[])));sub.append(head);if(row.activation||row.concentration||row.durationText){const meta=el('small',[row.activation?'◆ '+row.activation:'',row.concentration?'◉ Концентрация':'',row.durationText?'⏳ '+row.durationText:''].filter(Boolean).join(' · '),'tm-journal-meta');sub.append(meta);}if(row.duration)sub.append(el('small','До раунда '+(row.round+row.duration)));
-                const results=GM_getValue('tm_journal_result:'+row.id,{}),diag=GM_getValue('tm_journal_diag:'+row.id,null);if(row.note)sub.append(el('div',row.note));if(Array.isArray(row.resultEdits)&&row.resultEdits.length){const history=el('details');history.append(el('summary','История поправок · '+row.resultEdits.length));for(const edit of row.resultEdits.slice(-20))history.append(el('small','Бросок '+(edit.index+1)+': '+edit.from+' → '+edit.to+' · '+edit.reason));sub.append(history);}if(Array.isArray(row.modifiers)&&row.modifiers.length)sub.append(el('small','Модификаторы: '+row.modifiers.join(' · '),'tm-journal-meta'));if(Array.isArray(row.calculation)&&row.calculation.length){const calc=el('details');calc.append(el('summary','Расчёт и источники'),...row.calculation.map(v=>el('div',v)));sub.append(calc);}if(row.healthKind){if(!archived&&k===own&&renderRows(k).filter(x=>x.roundLedger!==true).at(-1)?.id===row.id&&row.round===round&&row.parts?.length)sub.append(btn('↶ Отменить последнее изменение HP',()=>{try{const latest=getState().activeChar;if(!latest||journalKey(latest)!==k||!undoHealthPart(latest,row.id)){alert('HP или журнал изменились. Исправьте HP вручную.');return;}renderAfterHealth();}catch(e){alert(e.message);}}));card.append(sub);continue;}for(const [i,f] of (row.formulas||[]).entries()){const line=el('div',undefined,'tm-journal-roll');const value=el('span',undefined,'tm-journal-value');value.dataset.journalResultId=row.id;value.dataset.index=String(i);value.dataset.formula=f;if(row.overrides?.[i]!==undefined)value.dataset.override=row.overrides[i];line.append(value,el('small','','tm-journal-original'));line.append(btn('✎',()=>{const v=prompt('Результат (пусто — исходный Roll20)',row.overrides?.[i]??GM_getValue('tm_journal_result:'+row.id,{})[i]??'');if(v===null)return;change(k,row.id,x=>{const overrides={...x.overrides};if(v.trim())overrides[i]=v.trim();else delete overrides[i];const rerolls={...x.rerolls};delete rerolls[i];return [{...x,overrides,rerolls,resultEdits:[...(Array.isArray(x.resultEdits)?x.resultEdits:[]),{index:i,from:String(x.overrides?.[i]??GM_getValue('tm_journal_result:'+x.id,{})[i]??''),to:String(v.trim()||(GM_getValue('tm_journal_result:'+x.id,{})[i]??'')),reason:v.trim()?'Ручная поправка':'Возврат исходного',ts:Date.now()}].slice(-100)}];});}));if(k===own&&!archived)mountJournalReroll(line,c,k,row,i,f,host);sub.append(line);}
+                const results=GM_getValue('tm_journal_result:'+row.id,{}),diag=GM_getValue('tm_journal_diag:'+row.id,null);if(row.note)sub.append(el('div',row.note));if(Array.isArray(row.resultEdits)&&row.resultEdits.length){const history=el('details');history.append(el('summary','История поправок · '+row.resultEdits.length));for(const edit of row.resultEdits.slice(-20))history.append(el('small','Бросок '+(edit.index+1)+': '+edit.from+' → '+edit.to+' · '+edit.reason));sub.append(history);}if(Array.isArray(row.modifiers)&&row.modifiers.length)sub.append(el('small','Модификаторы: '+row.modifiers.join(' · '),'tm-journal-meta'));if(Array.isArray(row.calculation)&&row.calculation.length){const calc=el('details');calc.append(el('summary','Расчёт и источники'),...row.calculation.map(v=>el('div',v)));sub.append(calc);}if(row.healthKind){if(!archived&&k===own&&renderRows(k).filter(x=>x.roundLedger!==true).at(-1)?.id===row.id&&row.round===round&&row.parts?.length)sub.append(btn('↶ Отменить последнее изменение HP',()=>{try{const latest=getState().activeChar;if(!latest||journalKey(latest)!==k||!undoHealthPart(latest,row.id)){alert('HP или журнал изменились. Исправьте HP вручную.');return;}renderAfterHealth();}catch(e){alert(e.message);}}));card.append(sub);continue;}for(const [i,f] of (row.formulas||[]).entries()){const line=el('div',undefined,'tm-journal-roll');const value=el('span',undefined,'tm-journal-value');value.dataset.journalResultId=row.id;value.dataset.index=String(i);value.dataset.formula=f;if(row.overrides?.[i]!==undefined)value.dataset.override=row.overrides[i];line.append(value,el('small','','tm-journal-original'));line.append(btn('✎',()=>{const v=prompt('Результат (пусто — исходный Roll20)',row.overrides?.[i]??GM_getValue('tm_journal_result:'+row.id,{})[i]??'');if(v===null)return;change(k,row.id,x=>{const overrides={...x.overrides};if(v.trim())overrides[i]=v.trim();else delete overrides[i];const rerolls={...x.rerolls},totalSteps={...x.totalSteps};delete rerolls[i];delete totalSteps[i];return [{...x,overrides,rerolls,totalSteps,resultEdits:[...(Array.isArray(x.resultEdits)?x.resultEdits:[]),{index:i,from:String(x.overrides?.[i]??GM_getValue('tm_journal_result:'+x.id,{})[i]??''),to:String(v.trim()||(GM_getValue('tm_journal_result:'+x.id,{})[i]??'')),reason:v.trim()?'Ручная поправка':'Возврат исходного',ts:Date.now()}].slice(-100)}];});}));if(k===own&&!archived)mountJournalReroll(line,c,k,row,i,f,host);sub.append(line);}
                 if(row.formulas?.length>1){
                     const labels=row.rollLabels||[],indices=journalDamageIndices(row);
                     if(indices.length>1){
