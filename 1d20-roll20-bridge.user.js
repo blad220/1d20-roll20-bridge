@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      29.14
-// @description  v29.14: independent selected Rune Knight rune charges
+// @version      29.15
+// @description  v29.15: manual flexible casting and temporary spell slots
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -2210,7 +2210,7 @@
         const note=document.createElement('small');note.textContent='Введите результаты бросков после долгого отдыха. Выбор кости не заменяет бросок автоматически.';panel.append(note);host.append(panel);
     }
     function restResources(rows, kind) {
-        return rows.map(r => r.id===PORTENT_ID&&kind==='long'?{...r,used:0,portent:[]}:reconcilePortent({...r, used: r.rest==='short' || (kind==='long' && r.rest==='long') ? 0 : kind==='short'&&r.rest==='long'&&Number.isInteger(r.shortRecover)&&r.shortRecover>0?Math.max(0,r.used-r.shortRecover):r.used}));
+        return rows.filter(r=>kind!=='long'||!createdSlotLevel(r)).map(r => r.id===PORTENT_ID&&kind==='long'?{...r,used:0,portent:[]}:reconcilePortent({...r, used: r.rest==='short' || (kind==='long' && r.rest==='long') ? 0 : kind==='short'&&r.rest==='long'&&Number.isInteger(r.shortRecover)&&r.shortRecover>0?Math.max(0,r.used-r.shortRecover):r.used}));
     }
     // Base class slots plus exact 1d20 third-caster tables for supported subclasses.
     const SLOT_TABLE = [[],[2],[3],[4,2],[4,3],[4,3,2],[4,3,3],[4,3,3,1],[4,3,3,2],[4,3,3,3,1],[4,3,3,3,2],[4,3,3,3,2,1],[4,3,3,3,2,1],[4,3,3,3,2,1,1],[4,3,3,3,2,1,1],[4,3,3,3,2,1,1,1],[4,3,3,3,2,1,1,1],[4,3,3,3,2,1,1,1,1],[4,3,3,3,3,1,1,1,1],[4,3,3,3,3,2,1,1,1],[4,3,3,3,3,2,2,1,1]];
@@ -2228,15 +2228,54 @@
         return Number.isInteger(info?.level)&&info.level>=0&&info.level<=9?info.level:(rule?rule[1]:null);
     }
     // Cells are a view of the existing used/max counters, not a second resource store.
-    function slotResource(r){return /^Ячейки [1-9] ур\.$/.test(r.name)||(r.id==='auto:pact'&&/\([1-9] ур\.\)/.test(r.name));}
+    const CREATED_SLOT_PREFIX='created:sorcery:';
+    function createdSlotLevel(r){const m=/^created:sorcery:([1-5])$/.exec(r.id);return m?Number(m[1]):0;}
+    function flexibleCastingPlan(rows,cl,kind,target){
+        if(!cl||!Number.isInteger(cl.lvl)||cl.lvl<2||cl.lvl>20)return null;
+        const sp=rows.find(r=>r.id==='auto:sorcery');if(!sp||sp.max!==cl.lvl)return null;
+        if(kind==='create'){
+            const n=Number(target),cost=[0,2,3,5,6,7][n],min=[0,2,3,5,7,9][n];
+            if(!Number.isInteger(n)||!cost||(cl.edition==='2024'&&cl.lvl<min)||sp.max-sp.used<cost)return null;
+            const id=CREATED_SLOT_PREFIX+n,old=rows.find(r=>r.id===id);
+            if(old&&old.max>=999)return null;
+            const next=rows.map(r=>r.id===sp.id?{...r,used:r.used+cost}:r.id===id?{...r,max:r.max+1}:r);
+            if(!old)next.push({id,name:'Созданные ячейки '+n+' ур.',max:1,used:0,rest:'long'});
+            return next;
+        }
+        if(kind==='convert'){
+            const slot=rows.find(r=>r.id===target);if(!slot||!slotResource(slot)||slot.used>=slot.max)return null;
+            const n=createdSlotLevel(slot)||Number((slot.name.match(/^Ячейки (\d) ур\.$/)||slot.name.match(/\((\d) ур\.\)/))?.[1]||0);
+            if(!n||sp.used<n)return null;
+            return rows.map(r=>r.id===sp.id?{...r,used:r.used-n}:r.id===slot.id?{...r,used:r.used+1}:r);
+        }
+        return null;
+    }
+    function mountFlexibleCasting(host,c){
+        const cl=parseMulticlass(c).find(x=>x.key==='sorcerer'&&x.lvl>=2);if(!cl)return;
+        const actual={...cl,edition:cl.edition|| (rules2024(c)?'2024':'2014')};
+        const rows=readResources(c),sp=rows.find(r=>r.id==='auto:sorcery');
+        const el=(tag,t)=>{const n=document.createElement(tag);if(t!==undefined)n.textContent=t;return n;};
+        const panel=el('details');panel.className='tm-flexible-casting';panel.append(el('summary','Конвертация очков чародейства'));
+        if(!sp){panel.append(el('small','Сначала обновите автоматические ресурсы.'));host.append(panel);return;}
+        panel.append(el('div','Очки: '+(sp.max-sp.used)+'/'+sp.max+' · '+actual.edition));
+        const execute=(kind,target,msg)=>{const latest=getState().activeChar;if(!latest||resourceKey(latest)!==resourceKey(c))return;const current=parseMulticlass(latest).find(x=>x.key==='sorcerer');if(!current)return;const before=readResources(latest),next=flexibleCastingPlan(before,{...current,edition:current.edition||(rules2024(latest)?'2024':'2014')},kind,target);if(!next)return alert('Обмен недоступен: проверьте ресурсы.');if(!confirm(msg))return;try{commitManualResources(latest,before,next);}catch(e){alert(e.message);}};
+        const button=(text,kind,target,msg)=>{const b=el('button',text);b.type='button';b.className='tm-rb';b.disabled=!flexibleCastingPlan(rows,actual,kind,target);b.onclick=()=>execute(kind,target,msg);return b;};
+        const create=el('div');create.append(el('strong','Создать ячейку · бонусное действие'));
+        [2,3,5,6,7].forEach((cost,i)=>create.append(button((i+1)+' ур. · −'+cost,'create',i+1,'Создать ячейку '+(i+1)+' уровня за '+cost+' очков?')));
+        const convert=el('div');convert.append(el('strong','Ячейка → очки · '+(actual.edition==='2024'?'без действия':'бонусное действие')));
+        for(const slot of rows.filter(slotResource))convert.append(button(slot.name+' · '+(slot.max-slot.used)+'/'+slot.max,'convert',slot.id,'Потратить одну ячейку из «'+slot.name+'» и восстановить очки?'));
+        panel.append(create,convert,el('small','Созданные ячейки исчезают после долгого отдыха. Действия и условия применения контролирует игрок.'));
+        host.append(panel);
+    }
+    function slotResource(r){return !!createdSlotLevel(r)||/^Ячейки [1-9] ур\.$/.test(r.name)||(r.id==='auto:pact'&&/\([1-9] ур\.\)/.test(r.name));}
     function changeSlotUsage(rows,id,delta){return rows.map(r=>r.id===id&&slotResource(r)?{...r,used:Math.max(0,Math.min(r.max,r.used+delta))}:r);}
     function spellSlotOptions(c,base){
         if(base===null)return [];
         if(base===0)return [{id:'cantrip',n:0,label:'Заговор',available:true}];
         return readResources(c).flatMap(r=>{
             const m=r.name.match(/^Ячейки (\d) ур\.$/), p=r.id==='auto:pact'?r.name.match(/\((\d) ур\.\)/):null;
-            const n=Number((m||p)?.[1]||0);
-            return n>=base?[{id:r.id,n,label:p?'Договор '+n:n+' ур.',left:r.max-r.used,max:r.max,available:r.used<r.max}]:[];
+            const created=createdSlotLevel(r),n=created||Number((m||p)?.[1]||0);
+            return n>=base?[{id:r.id,n,label:created?'Созданная '+n+' ур.':p?'Договор '+n:n+' ур.',left:r.max-r.used,max:r.max,available:r.used<r.max}]:[];
         }).sort((a,b)=>a.n-b.n).concat([{id:'free',n:base,label:'Без ячейки',available:true}]);
     }
     function upcastStatus(c,info,rule,slug,base,n){
@@ -2387,6 +2426,7 @@
                 line.append(label,button('−',()=>change(1),r.used>=r.max),button('+',()=>change(-1),r.used===0),button('✎',()=>edit(r),r.id.startsWith('auto:')),button('×',()=>{if(confirm('Удалить ресурс «'+r.name+'»?'))commit(rows.filter(x=>x.id!==r.id));})); const meter=el('div'),fill=el('i');meter.className='tm-resource-meter';fill.style.width=(100*(r.max-r.used)/Math.max(1,r.max))+'%';meter.append(fill);line.append(meter);mountPortentCells(line,c,r);(slotResource(r)?slotAdmin:host).append(line);
             }
             if(slotAdmin.children.length>1)host.append(slotAdmin);
+            mountFlexibleCasting(host,c);
             const actions=el('div'); actions.style.cssText='display:flex;gap:4px;flex-wrap:wrap';
             actions.append(button('Авто: обновить ресурсы',()=>{ const suggested=automaticResources(c); if(confirm('Обновить классовые ресурсы и поддерживаемые ресурсы подклассов? Ручные записи сохранятся; проверьте дубликаты.')) commit(mergeAutomaticResources(rows,suggested)); }),button('+ Ресурс',()=>edit()),button('+ Ячейки',()=>{
                 const raw=prompt('Уровень ячейки (1–9)'); if(raw===null)return;
