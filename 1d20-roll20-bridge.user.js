@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      30.7
-// @description  v30.7: typed outgoing damage preview and target defenses
+// @version      30.8
+// @description  v30.8: damage events and independent target previews
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -1227,7 +1227,7 @@
     });
 }
     function journalDamageType(label){
-        const tail=String(label||'').split('·').at(-1).trim().toLowerCase();
+        const tail=String(label||'').split('·').at(-1).trim().toLowerCase().replace(/\s+\d+$/,'');
         return Object.keys(DAMAGE_TYPES).find(k=>tail===k||tail===DAMAGE_TYPES[k].toLowerCase())||'';
     }
     function journalTypedDamage(parts,defenses){
@@ -1237,16 +1237,38 @@
         const rows=[...groups].map(([type,amount])=>{const mode=type?defenses[type]||'normal':'normal';const result=mode==='resist'?Math.floor(amount/2):mode==='vulnerable'?amount*2:mode==='immune'?0:amount;return {type,amount,mode,result};});
         return {rows,original:rows.reduce((n,x)=>n+x.amount,0),total:rows.reduce((n,x)=>n+x.result,0)};
     }
+    function journalDamageEvent(label){
+        const text=String(label||'').trim().replace(/^[^\p{L}\p{N}]+/u,'');
+        const leading=/^(?:урон|damage|шкода)\s+(\d+)(?:\.\d+)?(?:\s|$)/iu.exec(text);
+        const trailing=/^(?:урон|damage|шкода)\s*·\s*[^·]+\s+(\d+)$/iu.exec(text);
+        const n=Number((leading||trailing)?.[1]||1);return Number.isInteger(n)&&n>=1&&n<=100?n:1;
+    }
+    function journalTargetDamage(parts,target){
+        if(!Array.isArray(parts)||!parts.length||!target)return null;
+        const groups=new Map();for(const p of parts){if(!Number.isInteger(p.event)||p.event<1||p.event>100||!Number.isSafeInteger(p.amount)||p.amount<0||p.amount>999999)return null;if(!groups.has(p.event))groups.set(p.event,[]);groups.get(p.event).push(p);}
+        const events=[];for(const [event,list] of groups){const settings=target.events?.[event]||{},save=settings.save||'full',reduction=settings.reduction??0;if(!['full','half','none'].includes(save)||!Number.isSafeInteger(reduction)||reduction<0||reduction>999999)return null;
+            const grouped=journalTypedDamage(list,{});if(!grouped)return null;
+            const afterSave=grouped.rows.map(p=>({...p,amount:save==='none'?0:save==='half'?Math.floor(p.amount/2):p.amount}));
+            const result=journalTypedDamage(afterSave,target.defenses||{});if(!result)return null;
+            events.push({event,original:grouped.original,rows:result.rows,total:Math.max(0,result.total-reduction),beforeReduction:result.total,save,reduction});}
+        events.sort((a,b)=>a.event-b.event);return {events,original:events.reduce((n,x)=>n+x.original,0),total:events.reduce((n,x)=>n+x.total,0)};
+    }
     function mountJournalTypedDamage(sub,c,k,row,indices,el,btn){
-        const block=el('details');block.style.cssText='width:100%;border:1px solid #8885;border-radius:6px;padding:5px';block.append(el('summary','Урон по типам · защита цели'),el('small','Расчёт для одной цели и одного события урона. Не изменяет броски, HP или ресурсы. Не объединяйте разные попадания.'));
-        const types={...(row.damageTypeOverrides||{})},defenses={...(row.targetDamageDefenses||{})};
-        const output=el('div');output.style.cssText='display:grid;gap:4px';
-        const read=()=>indices.map(i=>{const raw=row.overrides?.[i]??GM_getValue('tm_journal_result:'+row.id,{})?.[i];return {type:Object.hasOwn(types,i)?types[i]:journalDamageType(row.rollLabels?.[i]),amount:raw===undefined||!String(raw).trim()?NaN:Number(raw)};});
-        const redraw=()=>{output.replaceChildren();const result=journalTypedDamage(read(),defenses);if(!result){output.append(el('small','Требуются подтверждённые неотрицательные целые результаты всех компонентов.'));return;}
-            for(const item of result.rows){const line=el('div');line.style.cssText='display:flex;gap:5px;align-items:center;flex-wrap:wrap';line.append(el('strong',DAMAGE_TYPES[item.type]||'Тип не указан'),el('span',String(item.amount)));if(item.type){const select=el('select');for(const [v,t] of [['normal','Обычный'],['resist','Сопротивление'],['vulnerable','Уязвимость'],['immune','Иммунитет']])select.add(new Option(t,v,false,item.mode===v));select.onchange=()=>{defenses[item.type]=select.value;redraw();};line.append(select);}line.append(el('b','→ '+item.result));output.append(line);}
-            output.append(el('strong','Всего: '+result.original+' → '+result.total));};
-        for(const i of indices){const line=el('div');line.style.cssText='display:flex;gap:5px;align-items:center;flex-wrap:wrap';line.append(el('span',row.rollLabels?.[i]||('Компонент '+(i+1))));const select=el('select');const current=Object.hasOwn(types,i)?types[i]:journalDamageType(row.rollLabels?.[i]);for(const [v,t] of [['','Не указан'],...Object.entries(DAMAGE_TYPES)])select.add(new Option(t,v,false,current===v));select.onchange=()=>{types[i]=select.value;redraw();};line.append(select);block.append(line);}
-        block.append(output,btn('Обновить расчёт',redraw),btn('Сохранить параметры цели',()=>{const active=getState().activeChar,rows=journalRows(k),fresh=rows.find(x=>x.id===row.id);if(!active||journalKey(active)!==k||battleState(k).current!==battleOf(row)||!fresh||JSON.stringify(fresh.formulas)!==JSON.stringify(row.formulas)||JSON.stringify(fresh.damageTypeOverrides||{})!==JSON.stringify(row.damageTypeOverrides||{})||JSON.stringify(fresh.targetDamageDefenses||{})!==JSON.stringify(row.targetDamageDefenses||{}))return alert('Запись изменилась. Откройте заново.');journalWrite(k,rows.map(x=>x.id===row.id?{...x,damageTypeOverrides:types,targetDamageDefenses:defenses}:x));}),btn('Сбросить защиту',()=>{for(const key of Object.keys(defenses))delete defenses[key];redraw();}));
+        const block=el('details');block.style.cssText='width:100%;border:1px solid #8885;border-radius:6px;padding:5px';block.append(el('summary','Урон по типам · цели'),el('small','Игрок назначает попадания, исход спасброска и защиту. Расчёт не изменяет HP или броски. Половина от спасброска округляется по типу, затем применяется защита; ручное снижение — после защиты.'));
+        const types={...(row.damageTypeOverrides||{})},events={...(row.damageEventOverrides||{})};
+        let targets=Array.isArray(row.damageTargets)&&row.damageTargets.length?JSON.parse(JSON.stringify(row.damageTargets)).slice(0,20):[{name:'Цель 1',defenses:{...(row.targetDamageDefenses||{})},events:{}}];
+        let selected=0;
+        const output=el('div'),targetBar=el('div');output.style.cssText='display:grid;gap:5px';targetBar.style.cssText='display:flex;gap:4px;flex-wrap:wrap';
+        const read=()=>{const fresh=journalRows(k).find(x=>x.id===row.id);if(!fresh||JSON.stringify(fresh.formulas)!==JSON.stringify(row.formulas))return [];return indices.map(i=>{const raw=fresh.overrides?.[i]??GM_getValue('tm_journal_result:'+row.id,{})?.[i];return {event:events[i]??journalDamageEvent(row.rollLabels?.[i]),type:Object.hasOwn(types,i)?types[i]:journalDamageType(row.rollLabels?.[i]),amount:raw===undefined||!String(raw).trim()?NaN:Number(raw)};});};
+        const redraw=()=>{targetBar.replaceChildren();output.replaceChildren();const target=targets[selected];if(!target)return;
+            targets.forEach((t,j)=>{const b=btn(t.name,()=>{selected=j;redraw();});b.setAttribute('aria-pressed',String(j===selected));targetBar.append(b);});
+            const result=journalTargetDamage(read(),target);if(!result){output.append(el('small','Требуются подтверждённые неотрицательные целые результаты всех компонентов.'));return;}
+            const name=el('input');name.value=target.name;name.maxLength=60;name.onchange=()=>{target.name=name.value.trim()||'Цель '+(selected+1);redraw();};output.append(name);
+            for(const type of [...new Set(read().map(p=>p.type).filter(Boolean))]){const line=el('div'),select=el('select');line.append(el('strong',DAMAGE_TYPES[type]));for(const [v,t] of [['normal','Обычный'],['resist','Сопротивление'],['vulnerable','Уязвимость'],['immune','Иммунитет']])select.add(new Option(t,v,false,(target.defenses[type]||'normal')===v));select.onchange=()=>{target.defenses[type]=select.value;redraw();};line.append(select);output.append(line);}
+            for(const event of result.events){const box=el('div');box.style.cssText='border-top:1px solid #8885;padding:5px 0;display:grid;gap:4px';box.append(el('strong','Событие '+event.event+' · '+event.original+' → '+event.total));const save=el('select');for(const [v,t] of [['full','Полный урон'],['half','Половина после спасброска'],['none','Нет урона']])save.add(new Option(t,v,false,event.save===v));const settings=()=>target.events[event.event]||(target.events[event.event]={});save.onchange=()=>{settings().save=save.value;redraw();};const reduction=el('input');reduction.type='number';reduction.min='0';reduction.max='999999';reduction.step='1';reduction.value=String(event.reduction);reduction.title='Снижение после защиты';reduction.onchange=()=>{const v=Number(reduction.value);if(!Number.isSafeInteger(v)||v<0||v>999999)return alert('Введите целое неотрицательное число.');settings().reduction=v;redraw();};box.append(save,el('small','Снижение после защиты'),reduction);for(const item of event.rows)box.append(el('small',(DAMAGE_TYPES[item.type]||'Тип не указан')+': '+item.amount+' → '+item.result));output.append(box);}
+            output.append(el('strong','Всего для '+target.name+': '+result.original+' → '+result.total));};
+        for(const i of indices){const line=el('div');line.style.cssText='display:flex;gap:5px;align-items:center;flex-wrap:wrap';line.append(el('span',row.rollLabels?.[i]||('Компонент '+(i+1))));const select=el('select'),current=Object.hasOwn(types,i)?types[i]:journalDamageType(row.rollLabels?.[i]);for(const [v,t] of [['','Не указан'],...Object.entries(DAMAGE_TYPES)])select.add(new Option(t,v,false,current===v));select.onchange=()=>{types[i]=select.value;redraw();};const event=el('input');event.type='number';event.min='1';event.max='100';event.step='1';event.value=String(events[i]??journalDamageEvent(row.rollLabels?.[i]));event.title='Номер события урона';event.style.width='65px';event.onchange=()=>{const n=Number(event.value);if(!Number.isInteger(n)||n<1||n>100)return alert('Номер события от 1 до 100.');events[i]=n;redraw();};line.append(select,el('small','Событие'),event);block.append(line);}
+        block.append(targetBar,btn('+ Цель',()=>{if(targets.length>=20)return alert('Лимит 20 целей.');targets.push({name:'Цель '+(targets.length+1),defenses:{},events:{}});selected=targets.length-1;redraw();}),btn('Удалить цель',()=>{if(targets.length===1||!confirm('Удалить выбранную цель?'))return;targets.splice(selected,1);selected=Math.max(0,selected-1);redraw();}),output,btn('Обновить расчёт',redraw),btn('Сохранить параметры целей',()=>{const active=getState().activeChar,rows=journalRows(k),fresh=rows.find(x=>x.id===row.id);if(!active||journalKey(active)!==k||battleState(k).current!==battleOf(row)||!fresh||JSON.stringify(fresh.formulas)!==JSON.stringify(row.formulas)||['damageTypeOverrides','damageEventOverrides','targetDamageDefenses','damageTargets'].some(key=>JSON.stringify(fresh[key]??null)!==JSON.stringify(row[key]??null)))return alert('Запись изменилась. Откройте заново.');journalWrite(k,rows.map(x=>x.id===row.id?{...x,damageTypeOverrides:types,damageEventOverrides:events,damageTargets:targets}:x));mountJournal(sub.closest('.tm-journal-disclosure').parentElement,c);}),btn('В чат Roll20',()=>{const parts=read(),results=targets.map(t=>({name:t.name,result:journalTargetDamage(parts,t)}));if(results.some(x=>!x.result))return alert('Нет подтверждённого расчёта.');if(!confirm('Отправить расчёт для '+results.length+' целей?'))return;const old=journalContext;journalContext={skip:true};try{pushRoll('&{template:default} {{name=Расчёт урона}}'+results.map(x=>' {{'+safeRollText(x.name)+'='+x.result.events.map(e=>'Событие '+e.event+': '+e.total).join('; ')+'; всего '+x.result.total+'}}').join(''),'Расчёт урона');}finally{journalContext=old;}}));
         sub.append(block);redraw();
     }
     function journalRerollRecalculate(parts,changes,total){
