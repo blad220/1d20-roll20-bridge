@@ -10,16 +10,16 @@ function declaration(name) {
   const marker = '    function ' + name + '(';
   const start = source.indexOf(marker);
   assert.ok(start >= 0, 'Missing production function: ' + name);
-  const end = source.indexOf('\n    function ', start + marker.length);
-  assert.ok(end > start);
-  const chunk = source.slice(start, end);
-  const close = chunk.lastIndexOf('\n    }');
-  // Some declarations close at column zero or are single-line.
-  const lines = chunk.split('\n');
-  const boundary = lines.findIndex((line, i) => i > 0 && /^(?:    )?}$/.test(line));
-  if (lines[0].endsWith('}')) return lines[0];
-  assert.ok(boundary > 0, 'Missing closing declaration: ' + name);
-  return lines.slice(0, boundary + 1).join('\n');
+  // Try progressively longer source slices; only a complete function parses.
+  // This also handles nested helper declarations and one-line functions.
+  const lines = source.slice(start).split('\n');
+  let candidate = '';
+  for (let i = 0; i < Math.min(lines.length, 300); i++) {
+    candidate += (i ? '\n' : '') + lines[i];
+    if (!lines[i].trimEnd().endsWith('}')) continue;
+    try { new Function(candidate); return candidate; } catch (_) {}
+  }
+  throw new Error('Missing closing declaration: ' + name);
 }
 const catalog = source.match(/const DAMAGE_TYPES=\{[^\n]+\};/);
 assert.ok(catalog);
