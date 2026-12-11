@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         1d20 Full Character Manager & Roll20 Bridge
 // @namespace    http://tampermonkey.net
-// @version      29.12
-// @description  v29.12: psionic, rune knight, diviner and bladesinging pools
+// @version      29.13
+// @description  v29.13: persistent individual Portent dice and manual selection
 // @updateURL    https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @downloadURL  https://raw.githubusercontent.com/blad220/1d20-roll20-bridge/main/1d20-roll20-bridge.user.js
 // @match        *://1d20.com.ua/*
@@ -2176,8 +2176,41 @@
     function readResources(c) {
         try { const a=JSON.parse(localStorage.getItem(resourceKey(c))||'[]'); return Array.isArray(a) ? a.filter(r=>r && typeof r.id==='string' && typeof r.name==='string' && Number.isInteger(r.max) && r.max>=1 && r.max<=999 && ['short','long','manual'].includes(r.rest)).map(r=>({...r, used:Math.max(0,Math.min(r.max,Number.isInteger(r.used)?r.used:0))})) : []; } catch(e) { return []; }
     }
+    const PORTENT_ID='auto:subclass:portent';
+    function portentCells(r){
+        const values=Array.isArray(r.portent)?r.portent:[];
+        return Array.from({length:r.max},(_,i)=>({value:Number.isInteger(values[i]?.value)&&values[i].value>=1&&values[i].value<=20?values[i].value:null,spent:values[i]?.spent===true}));
+    }
+    function reconcilePortent(r){
+        if(r.id!==PORTENT_ID)return r;
+        const cells=portentCells(r),used=Math.max(0,Math.min(r.max,r.used));
+        let count=cells.filter(x=>x.spent).length;
+        for(const cell of cells){if(count>=used)break;if(!cell.spent){cell.spent=true;count++;}}
+        for(let i=cells.length-1;i>=0&&count>used;i--)if(cells[i].spent){cells[i].spent=false;count--;}
+        return {...r,portent:cells,used};
+    }
+    function portentPlan(r,index,kind,value){
+        if(r.id!==PORTENT_ID||!Number.isInteger(index)||index<0||index>=r.max)return null;
+        const cells=portentCells(reconcilePortent(r)),cell=cells[index];
+        if(kind==='value'){if(cell.spent||!(value===null||Number.isInteger(value)&&value>=1&&value<=20))return null;cell.value=value;}
+        else if(kind==='toggle'){if(cell.value===null&&!cell.spent)return null;cell.spent=!cell.spent;}
+        else return null;
+        return {...r,portent:cells,used:cells.filter(x=>x.spent).length};
+    }
+    function mountPortentCells(host,c,r){
+        if(r.id!==PORTENT_ID)return;
+        const panel=document.createElement('div');panel.style.cssText='display:flex;flex-wrap:wrap;gap:5px;width:100%;align-items:center';
+        const cells=portentCells(reconcilePortent(r));
+        const change=(i,kind,value)=>{const current=getState().activeChar;if(!current||resourceKey(current)!==resourceKey(c))return;const before=readResources(current),fresh=before.find(x=>x.id===PORTENT_ID);if(!fresh)return;const next=portentPlan(fresh,i,kind,value);if(!next)return;try{commitManualResources(current,before,before.map(x=>x.id===PORTENT_ID?next:x));}catch(e){alert(e.message);}};
+        cells.forEach((cell,i)=>{
+            const group=document.createElement('span');group.style.cssText='display:inline-flex;align-items:center;gap:2px;border:1px solid #7776;border-radius:6px;padding:3px';
+            const edit=document.createElement('button');edit.className='tm-rb';edit.type='button';edit.textContent=cell.value===null?'d20 · —':String(cell.value);edit.title='Ввести результат кости '+(i+1);edit.disabled=cell.spent;edit.onclick=()=>{const raw=prompt('Результат d20 (1–20; пусто — очистить)',cell.value??'');if(raw===null)return;const v=raw.trim()===''?null:Number(raw);if(v!==null&&(!Number.isInteger(v)||v<1||v>20))return alert('Введите целое число 1–20.');change(i,'value',v);};
+            const use=document.createElement('button');use.className='tm-rb';use.type='button';use.textContent=cell.spent?'Вернуть':'Использовать';use.disabled=cell.value===null&&!cell.spent;use.onclick=()=>change(i,'toggle');group.append(edit,use);panel.append(group);
+        });
+        const note=document.createElement('small');note.textContent='Введите результаты бросков после долгого отдыха. Выбор кости не заменяет бросок автоматически.';panel.append(note);host.append(panel);
+    }
     function restResources(rows, kind) {
-        return rows.map(r => ({...r, used: r.rest==='short' || (kind==='long' && r.rest==='long') ? 0 : kind==='short'&&r.rest==='long'&&Number.isInteger(r.shortRecover)&&r.shortRecover>0?Math.max(0,r.used-r.shortRecover):r.used}));
+        return rows.map(r => r.id===PORTENT_ID&&kind==='long'?{...r,used:0,portent:[]}:reconcilePortent({...r, used: r.rest==='short' || (kind==='long' && r.rest==='long') ? 0 : kind==='short'&&r.rest==='long'&&Number.isInteger(r.shortRecover)&&r.shortRecover>0?Math.max(0,r.used-r.shortRecover):r.used}));
     }
     // Base class slots plus exact 1d20 third-caster tables for supported subclasses.
     const SLOT_TABLE = [[],[2],[3],[4,2],[4,3],[4,3,2],[4,3,3],[4,3,3,1],[4,3,3,2],[4,3,3,3,1],[4,3,3,3,2],[4,3,3,3,2,1],[4,3,3,3,2,1],[4,3,3,3,2,1,1],[4,3,3,3,2,1,1],[4,3,3,3,2,1,1,1],[4,3,3,3,2,1,1,1],[4,3,3,3,2,1,1,1,1],[4,3,3,3,3,1,1,1,1],[4,3,3,3,3,2,1,1,1],[4,3,3,3,3,2,2,1,1]];
@@ -2284,7 +2317,7 @@
         // Preserve manual resources and spent charges. Remove obsolete auto rows.
         return [...rows.filter(r=>!r.id.startsWith('auto:')), ...suggested.filter(r=>!/^auto:slot-\d$/.test(r.id)||!rows.some(x=>!x.id.startsWith('auto:')&&x.name===r.name)).map(r=>{
             const old=rows.find(x=>x.id===r.id);
-            return {...r,used:Math.min(r.max,old?.used||0)};
+            return reconcilePortent({...r,used:Math.min(r.max,old?.used||0),...(r.id===PORTENT_ID?{portent:old?.portent||[]}: {})});
         })];
     }
     function mountResources(host, c) {
@@ -2313,7 +2346,7 @@
                 const line=el('div'); line.className='tm-resource-row';line.style.cssText='display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin:4px 0';
                 const label=el('span',r.name+' · '+(r.max-r.used)+'/'+r.max+' ('+(r.shortRecover&&r.rest==='long'?'КО +'+r.shortRecover+' / ДО':({short:'КО/ДО',long:'ДО',manual:'вручную'}[r.rest]))+')'); label.style.flex='1 1 120px';
                 const change=delta=>{const latest=readResources(c),next=latest.map(x=>x.id===r.id?{...x,used:Math.max(0,Math.min(x.max,x.used+delta))}:x);try{commitManualResources(c,latest,next);}catch(e){alert('Не удалось изменить ресурс: '+e.message);}};
-                line.append(label,button('−',()=>change(1),r.used>=r.max),button('+',()=>change(-1),r.used===0),button('✎',()=>edit(r),r.id.startsWith('auto:')),button('×',()=>{if(confirm('Удалить ресурс «'+r.name+'»?'))commit(rows.filter(x=>x.id!==r.id));})); const meter=el('div'),fill=el('i');meter.className='tm-resource-meter';fill.style.width=(100*(r.max-r.used)/Math.max(1,r.max))+'%';meter.append(fill);line.append(meter);(slotResource(r)?slotAdmin:host).append(line);
+                line.append(label,button('−',()=>change(1),r.used>=r.max),button('+',()=>change(-1),r.used===0),button('✎',()=>edit(r),r.id.startsWith('auto:')),button('×',()=>{if(confirm('Удалить ресурс «'+r.name+'»?'))commit(rows.filter(x=>x.id!==r.id));})); const meter=el('div'),fill=el('i');meter.className='tm-resource-meter';fill.style.width=(100*(r.max-r.used)/Math.max(1,r.max))+'%';meter.append(fill);line.append(meter);mountPortentCells(line,c,r);(slotResource(r)?slotAdmin:host).append(line);
             }
             if(slotAdmin.children.length>1)host.append(slotAdmin);
             const actions=el('div'); actions.style.cssText='display:flex;gap:4px;flex-wrap:wrap';
@@ -3208,7 +3241,7 @@
         editor.append(select,el('small',' Стоимость по умолчанию '),amount,variableLabel,el('div','Расход только по отдельной кнопке, не при броске.'));
         const save=button('Сохранить',()=>{const n=Number(amount.value);if(!Number.isInteger(n)||n<1||n>999)return alert('Стоимость: целое число 1–999.');const latest=readSharedFeatureLinks(c);latest[f.id]=select.value?{id:select.value,cost:n,variable:variable.checked}:null;try{localStorage.setItem(sharedFeatureResourceKey(c),JSON.stringify(latest));renderDrawer();}catch(e){alert(e.message);}});
         editor.append(save,button('Сбросить к авто',()=>{const latest=readSharedFeatureLinks(c);delete latest[f.id];try{localStorage.setItem(sharedFeatureResourceKey(c),JSON.stringify(latest));renderDrawer();}catch(e){alert(e.message);}}));
-        row.append(panel,editor);
+        row.append(panel,editor);if(available?.id===PORTENT_ID)mountPortentCells(row,c,available);
     }
     function mountCatalogFeatures(host,c){
         const groups=collectCharacterFeatures(c,parseMulticlass(c));const el=(tag,text)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;return n;};
@@ -3546,7 +3579,9 @@
         return true;
     }
     function commitManualResources(c,before,after){
+        after=after.map(reconcilePortent);
         localStorage.setItem(resourceKey(c),JSON.stringify(after));
+        if(JSON.stringify(before.find(r=>r.id===PORTENT_ID))!==JSON.stringify(after.find(r=>r.id===PORTENT_ID))){renderDrawer();return;}
         updateCombatUI(['resources',c,before,after]);
     }
     // Charges are informational: no roll is gated or automatically charged.
